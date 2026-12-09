@@ -44,7 +44,7 @@ publisher = "Rusware"
 category = "Utility"
 copyright = "Copyright (c) 2026 Rusware"
 licenseFile = "LICENSE"
-icons = ["assets/icons/32x32.png", "assets/icons/128x128.png", "assets/icons/256x256.png", "assets/icons/512x512.png", "assets/icons/1024x1024.png", "assets/icon.ico"]
+icons = ["assets/icons/32x32.png", "assets/icons/128x128.png", "assets/icons/256x256.png", "assets/icons/512x512.png", "assets/icons/512x512@2x.png", "assets/icon.ico"]
 outDir = "target/installers"
 resources = ["LICENSE", "THIRD-PARTY-LICENSES.html", "assets/Inter-LICENSE.txt", "assets/Lucide-LICENSE.txt"]
 

@@ -32,8 +32,10 @@ function Png([System.Drawing.Bitmap]$bmp) {
 
 New-Item -ItemType Directory -Force (Join-Path $assets 'icons') | Out-Null
 foreach ($s in 32, 128, 256, 512, 1024) {
+    # macOS takes 1024 px as a "2x" 512 px icon, and knows that by the name.
     $b = Draw-Icon $s
-    $b.Save((Join-Path $assets "icons/$($s)x$($s).png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $name = if ($s -eq 1024) { "512x512@2x" } else { "$($s)x$($s)" }
+    $b.Save((Join-Path $assets "icons/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     if ($s -eq 256) { $b.Save((Join-Path $assets 'icon.png'), [System.Drawing.Imaging.ImageFormat]::Png) }
     $b.Dispose()
 }
