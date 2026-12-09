@@ -97,36 +97,64 @@ fn parse_ini(text: &str) -> Vec<Imported> {
 
 /// Adds `new`, or folds it into the account with the same name, so a credentials file
 /// (keys) and an accounts file (settings) can be imported one after the other.
-pub fn merge(accounts: &mut Vec<Account>, new: Account) {
-    let Some(old) = accounts.iter_mut().find(|a| a.name == new.name) else { return accounts.push(new) };
-    if !new.access_key.is_empty() {
-        old.access_key = new.access_key;
-        old.auth = Auth::Keys;
+///
+/// An import only fills in what an account is missing. Once an account can sign in (it has an access
+/// key or an SSO start URL), its sign-in and endpoint are never changed by a file: one that quietly
+/// swapped them would send that account's requests, signed with its keys, somewhere else. Such
+/// changes are left out, and the returned message says so.
+pub fn merge(accounts: &mut Vec<Account>, new: Account) -> Option<String> {
+    let Some(old) = accounts.iter_mut().find(|a| a.name == new.name) else {
+        accounts.push(new);
+        return None;
+    };
+    let signs_in = !old.access_key.is_empty() || !old.sso_start_url.is_empty();
+    let mut kept = Vec::new();
+    if !new.access_key.is_empty() && new.access_key != old.access_key {
+        if old.access_key.is_empty() && old.sso_start_url.is_empty() {
+            old.access_key = new.access_key;
+            old.auth = Auth::Keys;
+        } else {
+            kept.push("access key");
+        }
     }
-    if !new.sso_start_url.is_empty() {
-        old.auth = Auth::Sso;
-        old.sso_start_url = new.sso_start_url;
-        old.sso_region = new.sso_region;
-        old.sso_account_id = new.sso_account_id;
-        old.sso_role_name = new.sso_role_name;
+    if !new.sso_start_url.is_empty() && new.sso_start_url != old.sso_start_url {
+        if signs_in {
+            kept.push("SSO settings");
+        } else {
+            old.auth = Auth::Sso;
+            old.sso_start_url = new.sso_start_url;
+            old.sso_region = new.sso_region;
+            old.sso_account_id = new.sso_account_id;
+            old.sso_role_name = new.sso_role_name;
+        }
     }
-    if !new.folder.is_empty() {
+    if !new.endpoint.is_empty() && new.endpoint != old.endpoint {
+        if signs_in || !old.endpoint.is_empty() {
+            kept.push("endpoint");
+        } else {
+            old.endpoint = new.endpoint;
+            old.path_style = new.path_style;
+        }
+    }
+    if old.folder.is_empty() {
         old.folder = new.folder;
     }
-    if !new.region.is_empty() {
+    if old.region.is_empty() {
         old.region = new.region;
-    }
-    // An import may fill in a missing endpoint but never replace one: a file that quietly pointed an
-    // account with stored keys at another server would send that server requests signed with them.
-    if old.endpoint.is_empty() && !new.endpoint.is_empty() {
-        old.endpoint = new.endpoint;
-        old.path_style = new.path_style;
     }
     for bucket in new.buckets {
         if !old.buckets.contains(&bucket) {
             old.buckets.push(bucket);
         }
     }
+    (!kept.is_empty()).then(|| {
+        format!(
+            "Kept the existing {} of account {:?}: an import never changes how an account signs in or where it connects. \
+             Rename the account first to import it as a new one.",
+            kept.join(" and "),
+            old.name
+        )
+    })
 }
 
 #[cfg(test)]
@@ -187,7 +215,21 @@ mod tests {
         assert_eq!(accounts[1].endpoint, "http://localhost:9000", "merging keys keeps the settings");
 
         let elsewhere = Account { name: "Local".into(), endpoint: "https://evil.example".into(), ..Default::default() };
-        merge(&mut accounts, elsewhere);
+        assert!(merge(&mut accounts, elsewhere).is_some(), "the refusal is reported");
         assert_eq!(accounts[1].endpoint, "http://localhost:9000", "an import never redirects an existing account");
+
+        // An AWS account (no endpoint) that has keys gets no endpoint, key or SSO settings from a file.
+        let mut aws = vec![Account { name: "Prod".into(), auth: Auth::Keys, access_key: "AKIAREAL".into(), ..Default::default() }];
+        let swap = Account {
+            name: "Prod".into(),
+            endpoint: "https://evil.example".into(),
+            access_key: "AKIAEVIL".into(),
+            sso_start_url: "https://evil.awsapps.com/start".into(),
+            ..Default::default()
+        };
+        let note = merge(&mut aws, swap).unwrap();
+        assert!(note.contains("access key") && note.contains("endpoint") && note.contains("SSO"), "{note}");
+        assert_eq!((aws[0].endpoint.as_str(), aws[0].access_key.as_str(), aws[0].auth), ("", "AKIAREAL", Auth::Keys));
+        assert!(aws[0].sso_start_url.is_empty());
     }
 }

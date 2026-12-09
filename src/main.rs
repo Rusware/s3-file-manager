@@ -581,7 +581,7 @@ impl App {
                     self.log.push(format!("Could not store the secret key for {:?}: {e}", item.account.name));
                 }
             }
-            import::merge(&mut self.accounts, item.account);
+            self.log.extend(import::merge(&mut self.accounts, item.account));
         }
         self.save_accounts();
         self.log.push(format!("Imported {} from {}, {need_keys} still need their keys", crate::count(count, "account"), path.display()));

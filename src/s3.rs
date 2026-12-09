@@ -27,7 +27,7 @@ const MIB: u64 = 1024 * 1024;
 const PART_MIN: u64 = 16 * MIB;
 
 /// How an account signs in.
-#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Auth {
     /// A profile from this machine's AWS config, or the default credential chain.
     #[default]
@@ -615,6 +615,31 @@ impl S3 {
             let _ = to.abort_multipart_upload().bucket(to_bucket).key(to_key).upload_id(&id).send().await;
         }
         result
+    }
+
+    /// Size and modified time (seconds since 1970) of an object, or `None` when there is none at `key`.
+    pub async fn stat(&self, bucket: &str, key: &str) -> R<Option<(u64, i64)>> {
+        let client = self.for_bucket(bucket).await;
+        match client.head_object().bucket(bucket).key(key).send().await {
+            Ok(o) => Ok(Some((o.content_length().unwrap_or(0).max(0) as u64, o.last_modified().map(|d| d.secs()).unwrap_or(0)))),
+            Err(e) if status(&e) == Some(404) => Ok(None),
+            Err(e) => Err(es(e)),
+        }
+    }
+
+    /// Whether anything is stored under `prefix` (a folder exists as long as something is in it, or its marker is).
+    pub async fn has_prefix(&self, bucket: &str, prefix: &str) -> R<bool> {
+        let client = self.for_bucket(bucket).await;
+        let out = client.list_objects_v2().bucket(bucket).prefix(prefix).max_keys(1).send().await.map_err(es)?;
+        Ok(out.key_count().unwrap_or(0) > 0)
+    }
+
+    /// The object's bytes from `from` to the end, as a stream.
+    pub async fn stream(&self, bucket: &str, key: &str, from: u64) -> R<ByteStream> {
+        let client = self.for_bucket(bucket).await;
+        let range = (from > 0).then(|| format!("bytes={from}-"));
+        let out = client.get_object().bucket(bucket).key(key).set_range(range).send().await.map_err(es)?;
+        Ok(out.body)
     }
 
     /// An object's current class, content type, caching and metadata, as an `Edit` that would change nothing.
