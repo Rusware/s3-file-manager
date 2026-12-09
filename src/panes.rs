@@ -44,6 +44,9 @@ fn selection_actions(ui: &mut egui::Ui, act: &mut Option<Act>, sel: &Sel, menu: 
             if command(ui, icon::ADD, "Open in new tab", "Middle-click", true) {
                 set(Act::OpenInTab(String::new(), folder.clone()));
             }
+            if command(ui, icon::HARD_DRIVE, "Map as drive", "", true) {
+                set(Act::MapDrive(String::new(), folder.clone()));
+            }
             ui.separator();
         }
     }
@@ -186,7 +189,40 @@ impl App {
         });
     }
 
+    /// The bucket folders mapped as drives, at the foot of the sidebar.
+    fn drives_list(&self, ui: &mut egui::Ui, act: &mut Option<Act>) {
+        ui.separator();
+        ui.label(section("DRIVES"));
+        flat(ui);
+        for (i, m) in self.drives.iter().enumerate() {
+            let name = if m.folder.is_empty() { m.bucket.clone() } else { format!("{}/{}", m.bucket, m.folder.trim_end_matches('/')) };
+            let (open, close) = egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    let label = format!("{}  {}  {name}", icon::HARD_DRIVE, m.place);
+                    ui.add(Button::new(label).truncate()).on_hover_text(format!("Open {}", m.place)).clicked()
+                },
+                |ui| icon_button(ui, icon::CLOSE, "Disconnect").clicked(),
+            );
+            if open {
+                *act = Some(Act::OpenDrive(i));
+            }
+            if close {
+                *act = Some(Act::Unmap(i));
+            }
+        }
+        if cfg!(windows) {
+            let tip = "Windows' WebDAV client refuses files over 50 MB until this is changed. Needs administrator approval.";
+            if ui.add(Button::new(RichText::new("Allow files over 50 MB…").small().weak())).on_hover_text(tip).clicked() {
+                *act = Some(Act::AllowLargeFiles);
+            }
+        }
+    }
+
     pub fn bucket_pane(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
+        if !self.drives.is_empty() {
+            egui::Panel::bottom("drives").frame(egui::Frame::new()).show(ui, |ui| self.drives_list(ui, act));
+        }
         egui::Sides::new().show(
             ui,
             |ui| {
@@ -270,6 +306,9 @@ impl App {
                         }
                         if command(ui, icon::LAYERS, "Incomplete uploads", "", true) {
                             set(Act::Uploads(bucket.clone()));
+                        }
+                        if command(ui, icon::HARD_DRIVE, "Map as drive", "", true) {
+                            set(Act::MapDrive(bucket.clone(), String::new()));
                         }
                         ui.separator();
                         if ui.button("Remove from this list").clicked() {
@@ -474,6 +513,10 @@ impl App {
                 if ui.button(format!("{}  Share", icon::SHARE)).on_hover_text("Make an upload link for this folder").clicked() {
                     *act = Some(Act::Share);
                 }
+                let tip = "Show this folder as a drive in your file manager";
+                if ui.button(format!("{}  Map as drive", icon::HARD_DRIVE)).on_hover_text(tip).clicked() {
+                    *act = Some(Act::MapDrive(self.pane().bucket.clone(), self.pane().prefix.clone()));
+                }
             } else {
                 flat(ui);
                 if ui.button(icon::CLOSE).on_hover_text("Clear the selection (Esc)").clicked() {
@@ -485,7 +528,7 @@ impl App {
             }
         });
         // The selection menu names folders relative to nothing: fill in where they are.
-        if let Some(Act::Open(bucket, _) | Act::OpenInTab(bucket, _)) = act
+        if let Some(Act::Open(bucket, _) | Act::OpenInTab(bucket, _) | Act::MapDrive(bucket, _)) = act
             && bucket.is_empty()
         {
             *bucket = self.pane().bucket.clone();
@@ -779,7 +822,7 @@ impl App {
         if resort {
             pane.sort_entries();
         }
-        if let Some(Act::Open(bucket, _) | Act::OpenInTab(bucket, _)) = act
+        if let Some(Act::Open(bucket, _) | Act::OpenInTab(bucket, _) | Act::MapDrive(bucket, _)) = act
             && bucket.is_empty()
         {
             *bucket = pane.bucket.clone();

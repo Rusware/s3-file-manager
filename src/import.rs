@@ -109,11 +109,9 @@ pub fn merge(accounts: &mut Vec<Account>, new: Account) -> Option<String> {
     };
     // Asked again after each change: a key filled in a moment ago makes the account one that signs in.
     // A profile account signs in with whatever credentials this machine has, so it always counts.
-    let signs_in = |a: &Account| match a.auth {
-        Auth::Keys => !a.access_key.is_empty(),
-        Auth::Sso => !a.sso_start_url.is_empty(),
-        Auth::Profile => true,
-    };
+    // Any credential it holds counts, whichever way it signs in now: a key left over from an earlier setting
+    // still has its secret in the credential store.
+    let signs_in = |a: &Account| a.auth == Auth::Profile || !a.access_key.is_empty() || !a.sso_start_url.is_empty();
     let mut kept = Vec::new();
     if !new.access_key.is_empty() && new.access_key != old.access_key {
         if signs_in(old) {

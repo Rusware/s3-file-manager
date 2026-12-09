@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod dialogs;
+mod drive;
 mod import;
 mod panes;
 mod preview;
@@ -55,6 +56,8 @@ enum Msg {
     /// The current settings of an object, for the Edit dialog.
     EditLoaded(String, R<Edit>),
     Preview(u64, R<preview::Loaded>),
+    /// A bucket folder now served and mounted: bucket, folder, the server, and where the system put it.
+    Drive(R<(String, String, drive::Server, String)>),
 }
 
 /// One transfer or server-side copy, run in the background with its own progress.
@@ -158,6 +161,12 @@ enum Act {
     Show(Tab),
     Palette,
     ReloadBuckets,
+    /// Shows a bucket folder as a drive in Explorer, Finder or Files.
+    MapDrive(String, String),
+    OpenDrive(usize),
+    Unmap(usize),
+    /// Lets Windows' WebDAV client open files over 50 MB (asks for administrator approval).
+    AllowLargeFiles,
 }
 
 /// The modal open over the window, if any.
@@ -315,6 +324,15 @@ struct VersionsView {
     list: Option<R<Vec<Version>>>,
 }
 
+/// A bucket folder mapped as a drive. Its server stops when this is dropped.
+struct Mapped {
+    bucket: String,
+    folder: String,
+    /// Where the system mounted it: `Z:`, `/Volumes/name`, or a `dav://` location.
+    place: String,
+    server: drive::Server,
+}
+
 /// Remembered between runs. Window size, column widths and the theme are kept by eframe itself.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -367,6 +385,8 @@ struct App {
     next_gen: u64,
     /// Tabs to reopen once connected.
     reopen: Option<(Vec<(String, String)>, usize)>,
+    /// Bucket folders mapped as drives.
+    drives: Vec<Mapped>,
     clip: Option<Clip>,
 
     tasks: Vec<Task>,
@@ -493,6 +513,7 @@ impl App {
             active: 0,
             next_gen: 0,
             reopen: None,
+            drives: Vec::new(),
             clip: None,
             tasks: Vec::new(),
             batch: None,
@@ -1067,6 +1088,53 @@ impl App {
             (Act::Show(tab), _) => self.show(tab),
             (Act::Palette, _) => self.dialog = Dialog::Palette { query: String::new(), chosen: 0 },
             (Act::ReloadBuckets, _) => self.load_buckets(),
+            (Act::MapDrive(bucket, folder), Some(s3)) => {
+                if let Some(m) = self.drives.iter().find(|m| m.bucket == bucket && m.folder == folder) {
+                    return drive::open(&m.place);
+                }
+                self.log.push(format!("Mapping {bucket}/{folder} as a drive…"));
+                self.op_any(
+                    async move {
+                        let server = drive::serve(s3, bucket.clone(), folder.clone()).await?;
+                        let url = server.url.clone();
+                        let place = tokio::task::spawn_blocking(move || drive::mount(&url)).await.map_err(|e| e.to_string())??;
+                        Ok((bucket, folder, server, place))
+                    },
+                    Msg::Drive,
+                );
+            }
+            (Act::OpenDrive(i), _) => {
+                if let Some(m) = self.drives.get(i) {
+                    drive::open(&m.place);
+                }
+            }
+            (Act::Unmap(i), _) => {
+                if i < self.drives.len() {
+                    let m = self.drives.remove(i);
+                    let link = self.link.clone();
+                    // The server keeps running until the system has let go of the drive.
+                    self.rt.spawn_blocking(move || {
+                        let result = drive::unmount(&m.place);
+                        link.send(Msg::Log(match result {
+                            Ok(()) => format!("Disconnected {} ({})", m.place, m.bucket),
+                            Err(e) => format!("Could not disconnect {}: {e}", m.place),
+                        }));
+                        drop(m.server);
+                    });
+                }
+            }
+            (Act::AllowLargeFiles, _) => {
+                #[cfg(windows)]
+                {
+                    let link = self.link.clone();
+                    self.rt.spawn_blocking(move || {
+                        link.send(Msg::Log(match drive::allow_large_files() {
+                            Ok(()) => "Mapped drives can now open files up to 4 GB. Map the drive again if it was already mapped.".into(),
+                            Err(e) => format!("Could not change the limit: {e}"),
+                        }));
+                    });
+                }
+            }
             (Act::NewFolder | Act::Share, _) => self.log.push("Open a bucket first".into()),
             _ => self.log.push("Not connected".into()),
         }
@@ -1171,6 +1239,12 @@ impl App {
                         form.loaded(&key, result);
                     }
                 }
+                Msg::Drive(Ok((bucket, folder, server, place))) => {
+                    self.log.push(format!("Mapped {bucket}/{folder} as {place}"));
+                    drive::open(&place);
+                    self.drives.push(Mapped { bucket, folder, place, server });
+                }
+                Msg::Drive(Err(e)) => self.log.push(format!("Could not map the drive: {e}")),
                 Msg::Preview(generation, result) => {
                     if let Some(preview) = self.preview.as_mut().filter(|p| p.generation == generation) {
                         preview.shown = Some(result);
@@ -1325,6 +1399,13 @@ impl eframe::App for App {
         }
         if let Some(act) = act {
             self.apply(act);
+        }
+    }
+
+    /// Drives are served by this app, so they go when it does: disconnect them rather than leave dead ones behind.
+    fn on_exit(&mut self) {
+        for m in self.drives.drain(..) {
+            let _ = drive::unmount(&m.place);
         }
     }
 

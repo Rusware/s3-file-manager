@@ -209,6 +209,7 @@ pub mod icon {
     pub const FOLDER: &str = "\u{E0D7}";
     pub const FOLDER_OPEN: &str = "\u{E247}";
     pub const FORWARD: &str = "\u{E049}";
+    pub const HARD_DRIVE: &str = "\u{E0ED}";
     pub const IMAGE: &str = "\u{E31C}";
     pub const IMPORT: &str = "\u{E22F}";
     pub const INFO: &str = "\u{E0F9}";

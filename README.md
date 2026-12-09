@@ -60,6 +60,12 @@ with your day.
 - **Bucket details**: region, versioning, encryption, public access, lifecycle rules, tags.
 - **Incomplete uploads**: find abandoned multipart uploads that are quietly costing you money, and abort them.
 
+**💽 Map a bucket as a drive**
+- **Map as drive** turns a bucket, or any folder in it, into a drive: a drive letter in Windows Explorer,
+  a volume in macOS Finder, a location in Linux Files. Open, save and drag files with any app.
+- Nothing to install. The app serves the drive to your system's own WebDAV client, on this computer only,
+  and disconnects it when you close the app.
+
 **⌨️ Built for keyboards**
 - **Ctrl+K** opens a command palette with every action, bucket and account.
 
@@ -104,6 +110,22 @@ Grab the installer for your system from the **[latest release](https://github.co
 Moving over from S3 Browser? Use **Import…** in the accounts dialog with its accounts export. Settings
 and SSO accounts come straight across. Access keys in that file are encrypted by the app that wrote it,
 so import its AWS credentials export as well, or type the keys in.
+
+### Using a bucket as a drive
+
+Open a bucket (or a folder in it) and press **Map as drive**, or right-click a bucket or folder. The drive
+opens in your file manager and appears under **Drives** at the bottom of the bucket list, where you can
+open or disconnect it. A few things worth knowing:
+
+- **Windows** maps it with the built-in WebClient service. That service only opens files up to 50 MB until
+  you raise its limit once: press **Allow files over 50 MB…** under Drives (Windows asks for administrator
+  approval), then map the drive again.
+- **macOS** mounts it in Finder under `/Volumes`. **Linux** mounts it through GVfs (`gio`), which GNOME
+  and most desktops have.
+- The drive works while the app is open: S3 does the storing, the app does the translating. Files you save
+  go up as soon as the app writing them closes them.
+- Everything happens on `127.0.0.1` under a random address, so other people on your network, or other
+  users of your computer, can't reach it.
 
 ### Handy shortcuts
 
@@ -173,10 +195,10 @@ create and delete their own buckets. Point them at a throwaway one, never at you
 ```sh
 uvx --from "moto[server]" moto_server -p 9124 &
 S3PANE_TEST_ENDPOINT=http://127.0.0.1:9124 S3PANE_TEST_KEY=test S3PANE_TEST_SECRET=test \
-  cargo test -- --ignored live_endpoint
+  cargo test -- --ignored live_endpoint drive_serves
 ```
 
-The code is small and plain: `src/s3.rs` talks to S3, `src/panes.rs` and `src/dialogs.rs` draw the
+The code is small and plain: `src/s3.rs` talks to S3, `src/drive.rs` serves buckets as drives, `src/panes.rs` and `src/dialogs.rs` draw the
 window with [egui](https://github.com/emilk/egui), `src/preview.rs` does previews, and `src/theme.rs`
 holds the colours, fonts and icons. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 

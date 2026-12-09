@@ -664,6 +664,7 @@ impl App {
             ("Share…".into(), "", Act::Share),
             ("Properties / size".into(), "", Act::Props),
             ("Copy s3:// path".into(), "", Act::CopyUri),
+            ("Map this folder as a drive".into(), "", Act::MapDrive(self.pane().bucket.clone(), self.pane().prefix.clone())),
             ("New bucket…".into(), "", Act::NewBucket),
             ("Reload bucket list".into(), "", Act::ReloadBuckets),
             ("Toggle light / dark theme".into(), "", Act::ToggleTheme),
@@ -679,6 +680,12 @@ impl App {
         }
         if self.accounts.get(self.current).is_some_and(|a| a.auth == Auth::Sso) {
             list.push(("SSO sign in".into(), "", Act::SsoLogin));
+        }
+        list.extend(
+            self.drives.iter().enumerate().map(|(i, m)| (format!("Disconnect drive: {} ({})", m.place, m.bucket), "", Act::Unmap(i))),
+        );
+        if cfg!(windows) {
+            list.push(("Allow files over 50 MB in mapped drives…".into(), "", Act::AllowLargeFiles));
         }
         list.extend(self.accounts.iter().enumerate().map(|(i, a)| (format!("Switch account: {}", a.name), "", Act::SwitchAccount(i))));
         list.extend(self.buckets.iter().map(|b| (format!("Open bucket: {b}"), "", Act::Open(b.clone(), String::new()))));
