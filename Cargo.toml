@@ -1,0 +1,58 @@
+[package]
+name = "s3-file-manager"
+version = "0.1.0"
+edition = "2024"
+description = "A fast, friendly desktop file manager for Amazon S3 and S3-compatible storage"
+license = "MIT"
+repository = "https://github.com/Rusware/s3-file-manager"
+readme = "README.md"
+keywords = ["s3", "aws", "file-manager", "egui", "desktop"]
+categories = ["gui"]
+
+[dependencies]
+aws-config = "1.14.0"
+aws-credential-types = "1.3.2"
+aws-sdk-s3 = "1.164.0"
+aws-sdk-sso = "1.124.0"
+aws-sdk-ssooidc = "1.126.0"
+base64 = "0.23.1"
+dirs = "7.0.0"
+eframe = { version = "0.38.0", features = ["persistence"] }
+egui_extras = { version = "0.38.0", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+keyring = "4.2.0"
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "fs", "io-util", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8.1"
+windows = { version = "0.62", features = ["Data_Pdf", "Foundation", "Storage_Streams"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
+# Installers, built with cargo-packager (`cargo install cargo-packager`, then `cargo build --release` and
+# `cargo packager --release`):
+# NSIS .exe and .msi on Windows, .app and .dmg on macOS, .deb and .AppImage on Linux.
+[package.metadata.packager]
+productName = "S3 File Manager"
+identifier = "com.rusware.s3filemanager"
+publisher = "Rusware"
+category = "Utility"
+copyright = "Copyright (c) 2026 Rusware"
+licenseFile = "LICENSE"
+icons = ["assets/icons/32x32.png", "assets/icons/128x128.png", "assets/icons/256x256.png", "assets/icons/512x512.png", "assets/icons/1024x1024.png", "assets/icon.ico"]
+outDir = "target/installers"
+resources = ["LICENSE", "THIRD-PARTY-LICENSES.html", "assets/Inter-LICENSE.txt", "assets/Lucide-LICENSE.txt"]
+
+[package.metadata.packager.deb]
+depends = ["libxkbcommon0", "libdbus-1-3"]
+
+[package.metadata.packager.nsis]
+installMode = "currentUser"
+
+[package.metadata.packager.macos]
+minimumSystemVersion = "11.0"
