@@ -4510,6 +4510,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tauri-winrt-notification",
+ "tempfile",
  "time",
  "tokio",
  "windows",

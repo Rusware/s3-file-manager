@@ -17,8 +17,7 @@ use futures_util::FutureExt;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::io::SeekFrom;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
@@ -136,9 +135,11 @@ impl DavFileSystem for S3Fs {
                     return Err(FsError::Exists);
                 }
                 // Written to a temporary file, and uploaded when the client is done with it.
-                static NEXT: AtomicU64 = AtomicU64::new(0);
-                let temp = std::env::temp_dir().join(format!("s3fm-drive-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
-                let file = tokio::fs::File::create(&temp).await.map_err(|e| failed("temp file", e.to_string()))?;
+                // A random name, created exclusively and readable only by this user (temp folders can be shared),
+                // and deleted when the file is dropped.
+                let named = tempfile::Builder::new().prefix("s3fm-drive-").tempfile().map_err(|e| failed("temp file", e.to_string()))?;
+                let (file, temp) = named.into_parts();
+                let file = tokio::fs::File::from_std(file);
                 let meta = Meta { len: 0, modified: now(), dir: false };
                 return Ok(Box::new(S3File { fs: self.clone(), key, meta, pos: 0, reading: None, writing: Some((temp, file)) })
                     as Box<dyn DavFile>);
@@ -267,20 +268,12 @@ struct S3File {
     pos: u64,
     /// The open download: where it is up to, the stream, and bytes received but not yet handed out.
     reading: Option<(u64, tokio::sync::Mutex<aws_sdk_s3::primitives::ByteStream>, Bytes)>,
-    writing: Option<(PathBuf, tokio::fs::File)>,
+    writing: Option<(tempfile::TempPath, tokio::fs::File)>,
 }
 
 impl std::fmt::Debug for S3File {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "S3File({})", self.key)
-    }
-}
-
-impl Drop for S3File {
-    fn drop(&mut self) {
-        if let Some((temp, _)) = &self.writing {
-            let _ = std::fs::remove_file(temp);
-        }
     }
 }
 
@@ -353,7 +346,7 @@ impl DavFile for S3File {
         async move {
             let Some((temp, file)) = self.writing.as_mut() else { return Ok(()) };
             file.flush().await.map_err(|e| failed("write", e.to_string()))?;
-            let temp = temp.clone();
+            let temp = temp.to_path_buf();
             let fs = &self.fs;
             fs.s3.upload(&fs.bucket, &self.key, &temp, &Progress::default()).await.map_err(|e| failed("upload", e))?;
             self.meta.modified = now();
@@ -681,7 +674,7 @@ mod tests {
         let server = rt.block_on(serve(s3.clone(), bucket.into(), String::new())).unwrap();
         let place = mount(&server.url).expect("mounted");
         println!("mounted at {place}");
-        let root = if cfg!(windows) { PathBuf::from(format!("{place}\\")) } else { PathBuf::from(&place) };
+        let root = if cfg!(windows) { std::path::PathBuf::from(format!("{place}\\")) } else { std::path::PathBuf::from(&place) };
         let result = std::panic::catch_unwind(|| {
             let names: Vec<String> =
                 std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
