@@ -116,7 +116,9 @@ pub fn merge(accounts: &mut Vec<Account>, new: Account) {
     if !new.region.is_empty() {
         old.region = new.region;
     }
-    if !new.endpoint.is_empty() {
+    // An import may fill in a missing endpoint but never replace one: a file that quietly pointed an
+    // account with stored keys at another server would send that server requests signed with them.
+    if old.endpoint.is_empty() && !new.endpoint.is_empty() {
         old.endpoint = new.endpoint;
         old.path_style = new.path_style;
     }
@@ -183,5 +185,9 @@ mod tests {
         assert_eq!(accounts.len(), 3);
         assert_eq!(accounts[1].access_key, "AKIDEXAMPLE");
         assert_eq!(accounts[1].endpoint, "http://localhost:9000", "merging keys keeps the settings");
+
+        let elsewhere = Account { name: "Local".into(), endpoint: "https://evil.example".into(), ..Default::default() };
+        merge(&mut accounts, elsewhere);
+        assert_eq!(accounts[1].endpoint, "http://localhost:9000", "an import never redirects an existing account");
     }
 }

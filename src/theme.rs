@@ -363,14 +363,15 @@ pub fn list_date(secs: i64, style: Dates, now: i64) -> String {
         Dates::Utc => date(secs, true),
         Dates::Local => date(secs, false),
         Dates::Relative => {
-            let ago = now - secs;
+            let ago = now.saturating_sub(secs);
             match ago {
                 ..60 => "just now".into(),
                 60..3600 => format!("{} min ago", ago / 60),
                 3600..86_400 => plural(ago / 3600, "hour"),
                 86_400..172_800 => "yesterday".into(),
                 172_800..604_800 => plural(ago / 86_400, "day"),
-                _ => date(secs, false)[..10].to_owned(),
+                // A timestamp too far out to format gives "", so slice with care.
+                _ => date(secs, false).get(..10).unwrap_or_default().to_owned(),
             }
         }
     }
@@ -439,5 +440,6 @@ mod tests {
         assert_eq!(list_date(at, Dates::Relative, at + 3 * 86_400), "3 days ago");
         assert_eq!(list_date(at, Dates::Relative, at + 30 * 86_400).len(), 10, "a plain date past a week");
         assert_eq!(list_date(0, Dates::Utc, at), "", "folders have no date");
+        assert_eq!(list_date(i64::MIN + 1, Dates::Relative, at), "", "an impossible date shows nothing rather than crashing");
     }
 }
