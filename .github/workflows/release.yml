@@ -55,11 +55,12 @@ jobs:
         # cargo-packager saves AppRun with mode 764, which current AppImage tools reject. It reuses a file
         # that is already in its cache, so put one there first with the usual 755.
         if: runner.os == 'Linux'
+        # The file goes inside the AppImage, so it is pinned: the build stops if it ever changes.
         run: |
-          mkdir -p ~/.cache/.cargo-packager/AppImage
-          curl -fsSL -o ~/.cache/.cargo-packager/AppImage/AppRun-x86_64 \
-            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
-          chmod 755 ~/.cache/.cargo-packager/AppImage/AppRun-x86_64
+          curl -fsSL -o AppRun-x86_64 https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  AppRun-x86_64" | sha256sum -c -
+          install -D -m 755 AppRun-x86_64 ~/.cache/.cargo-packager/AppImage/AppRun-x86_64
+          rm AppRun-x86_64
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - run: cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }}
       - uses: actions/upload-artifact@v4

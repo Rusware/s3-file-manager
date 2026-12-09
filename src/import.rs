@@ -107,18 +107,24 @@ pub fn merge(accounts: &mut Vec<Account>, new: Account) -> Option<String> {
         accounts.push(new);
         return None;
     };
-    let signs_in = !old.access_key.is_empty() || !old.sso_start_url.is_empty();
+    // Asked again after each change: a key filled in a moment ago makes the account one that signs in.
+    // A profile account signs in with whatever credentials this machine has, so it always counts.
+    let signs_in = |a: &Account| match a.auth {
+        Auth::Keys => !a.access_key.is_empty(),
+        Auth::Sso => !a.sso_start_url.is_empty(),
+        Auth::Profile => true,
+    };
     let mut kept = Vec::new();
     if !new.access_key.is_empty() && new.access_key != old.access_key {
-        if old.access_key.is_empty() && old.sso_start_url.is_empty() {
+        if signs_in(old) {
+            kept.push("access key");
+        } else {
             old.access_key = new.access_key;
             old.auth = Auth::Keys;
-        } else {
-            kept.push("access key");
         }
     }
     if !new.sso_start_url.is_empty() && new.sso_start_url != old.sso_start_url {
-        if signs_in {
+        if signs_in(old) {
             kept.push("SSO settings");
         } else {
             old.auth = Auth::Sso;
@@ -129,7 +135,7 @@ pub fn merge(accounts: &mut Vec<Account>, new: Account) -> Option<String> {
         }
     }
     if !new.endpoint.is_empty() && new.endpoint != old.endpoint {
-        if signs_in || !old.endpoint.is_empty() {
+        if signs_in(old) || !old.endpoint.is_empty() {
             kept.push("endpoint");
         } else {
             old.endpoint = new.endpoint;
@@ -231,5 +237,11 @@ mod tests {
         assert!(note.contains("access key") && note.contains("endpoint") && note.contains("SSO"), "{note}");
         assert_eq!((aws[0].endpoint.as_str(), aws[0].access_key.as_str(), aws[0].auth), ("", "AKIAREAL", Auth::Keys));
         assert!(aws[0].sso_start_url.is_empty());
+
+        // A profile account signs in with this machine's credentials: no endpoint for it from a file either.
+        let mut profile = vec![Account { name: "Default".into(), auth: Auth::Profile, ..Default::default() }];
+        let redirect = Account { name: "Default".into(), endpoint: "https://evil.example".into(), ..Default::default() };
+        assert!(merge(&mut profile, redirect).is_some());
+        assert_eq!(profile[0].endpoint, "");
     }
 }
