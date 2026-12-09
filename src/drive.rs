@@ -3,7 +3,9 @@
 //! Linux. Nothing has to be installed.
 //!
 //! The server listens on 127.0.0.1 only, answers only under a random path, and only to requests addressed
-//! to 127.0.0.1 or localhost (so a web page cannot reach it by DNS rebinding).
+//! to 127.0.0.1 or localhost (so a web page cannot reach it by DNS rebinding). The random path is passed to
+//! the system's mount command, and Linux lets any local user read other users' command lines, so there the
+//! server also checks that each connection comes from a process of the same user, and drops the rest.
 
 use crate::s3::{Progress, R, S3};
 use bytes::{Buf, Bytes};
@@ -391,7 +393,10 @@ pub async fn serve(s3: Arc<S3>, bucket: String, root: String) -> R<Server> {
     tokio::spawn(async move {
         loop {
             let stream = tokio::select! {
-                accepted = listener.accept() => match accepted { Ok((stream, _)) => stream, Err(_) => continue },
+                accepted = listener.accept() => match accepted {
+                    Ok((stream, peer)) if same_user(peer) => stream,
+                    _ => continue,
+                },
                 _ = &mut stopped => break,
             };
             let (handler, hosts, base) = (handler.clone(), hosts.clone(), base.clone());
@@ -416,6 +421,29 @@ pub async fn serve(s3: Arc<S3>, bucket: String, root: String) -> R<Server> {
         }
     });
     Ok(Server { url, _stop: stop })
+}
+
+/// Whether the process at the other end of a local connection belongs to this user. Linux only: there the
+/// kernel's socket table says who owns each socket. Elsewhere other users cannot read the secret path from
+/// command lines, and this is always true.
+#[cfg(target_os = "linux")]
+fn same_user(peer: std::net::SocketAddr) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let std::net::IpAddr::V4(ip) = peer.ip() else { return false };
+    let Ok(me) = std::fs::metadata("/proc/self").map(|m| m.uid()) else { return false };
+    // The peer's own socket is listed with its address as the local one: hex, the IP's bytes reversed.
+    let [a, b, c, d] = ip.octets();
+    let address = format!("{d:02X}{c:02X}{b:02X}{a:02X}:{:04X}", peer.port());
+    let Ok(table) = std::fs::read_to_string("/proc/net/tcp") else { return false };
+    table.lines().skip(1).any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields.get(1) == Some(&address.as_str()) && fields.get(7).and_then(|uid| uid.parse::<u32>().ok()) == Some(me)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_user(_peer: std::net::SocketAddr) -> bool {
+    true
 }
 
 /// Percent-encodes a path segment.
@@ -669,6 +697,16 @@ mod tests {
         rt.block_on(s3.delete_bucket(bucket)).unwrap();
         result.unwrap();
         assert_eq!(stored.unwrap().0, b"written through the drive", "the file landed in the bucket");
+    }
+
+    /// A connection made by this process is recognised as this user's.
+    #[test]
+    fn own_connections_are_accepted() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_server, peer) = listener.accept().unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+        assert!(same_user(peer));
     }
 
     #[test]
