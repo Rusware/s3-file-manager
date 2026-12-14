@@ -6,6 +6,7 @@ mod panes;
 mod preview;
 mod s3;
 mod theme;
+mod update;
 
 use eframe::egui;
 use egui::{Color32, Margin, RichText, Stroke};
@@ -58,6 +59,10 @@ enum Msg {
     Preview(u64, R<preview::Loaded>),
     /// A bucket folder now served and mounted: bucket, folder, the server, and where the system put it.
     Drive(R<(String, String, drive::Server, String)>),
+    /// What looking for a newer release found; `true` when the user asked, so the answer is always said.
+    Update(R<Option<update::Release>>, bool),
+    /// The downloaded installer of the update, ready to start.
+    Updated(R<PathBuf>),
 }
 
 /// One transfer or server-side copy, run in the background with its own progress.
@@ -167,6 +172,10 @@ enum Act {
     Unmap(usize),
     /// Lets Windows' WebDAV client open files over 50 MB (asks for administrator approval).
     AllowLargeFiles,
+    /// Looks for a newer release now.
+    CheckUpdates,
+    /// Offers to install the newer release that was found.
+    Update,
 }
 
 /// The modal open over the window, if any.
@@ -213,6 +222,8 @@ enum Dialog {
         query: String,
         chosen: usize,
     },
+    /// Asks before downloading and installing this release.
+    Update(update::Release),
 }
 
 /// The tabs of the bottom panel.
@@ -348,11 +359,13 @@ struct Settings {
     parallel: usize,
     /// Whether a tab's filter stays when its folder changes.
     keep_filter: bool,
+    /// Whether to ask GitHub at startup if a newer version is out.
+    check_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { columns: [true; 3], dates: Dates::default(), tabs: HashMap::new(), parallel: 4, keep_filter: false }
+        Settings { columns: [true; 3], dates: Dates::default(), tabs: HashMap::new(), parallel: 4, keep_filter: false, check_updates: true }
     }
 }
 
@@ -432,6 +445,10 @@ struct App {
     reopen: Option<(Vec<(String, String)>, usize)>,
     /// Bucket folders mapped as drives.
     drives: Vec<Mapped>,
+    /// A newer release, once one is found.
+    update: Option<update::Release>,
+    /// Bytes of the update fetched so far, while it downloads.
+    updating: Option<Arc<AtomicU64>>,
     clip: Option<Clip>,
 
     tasks: Vec<Task>,
@@ -561,6 +578,8 @@ impl App {
             next_gen: 0,
             reopen: None,
             drives: Vec::new(),
+            update: None,
+            updating: None,
             clip: None,
             tasks: Vec::new(),
             batch: None,
@@ -578,6 +597,9 @@ impl App {
             now: unix_now(),
         };
         app.connect();
+        if app.settings.check_updates {
+            app.check_updates(false);
+        }
         app
     }
 
@@ -1191,9 +1213,21 @@ impl App {
                     });
                 }
             }
+            (Act::CheckUpdates, _) => self.check_updates(true),
+            (Act::Update, _) => match self.update.clone() {
+                Some(release) if release.installer.is_some() => self.dialog = Dialog::Update(release),
+                // The release has no installer of the kind this system uses: its page lists what there is.
+                Some(_) => self.link.ctx.open_url(egui::OpenUrl::new_tab(update::page())),
+                None => {}
+            },
             (Act::NewFolder | Act::Share, _) => self.log.push("Open a bucket first".into()),
             _ => self.log.push("Not connected".into()),
         }
+    }
+
+    /// Asks GitHub whether a newer version is out. `asked` when the user wants the answer either way.
+    fn check_updates(&self, asked: bool) {
+        self.op_any(update::newer(), move |found| Msg::Update(found, asked));
     }
 
     /// Drains background results, and keeps track of the transfers.
@@ -1301,6 +1335,22 @@ impl App {
                     self.drives.push(Mapped { bucket, folder, place, server });
                 }
                 Msg::Drive(Err(e)) => self.log.push(format!("Could not map the drive: {e}")),
+                Msg::Update(Ok(Some(release)), _) => {
+                    self.log.push(format!("Version {} is out: press Update at the top to install it", release.version));
+                    self.update = Some(release);
+                }
+                Msg::Update(Ok(None), true) => self.log.push(format!("This is the latest version ({})", env!("CARGO_PKG_VERSION"))),
+                Msg::Update(Err(e), true) => self.log.push(format!("Could not look for a new version: {e}")),
+                // Nobody asked: nothing new, or no way to tell just now, is not worth a message.
+                Msg::Update(..) => {}
+                Msg::Updated(installer) => {
+                    self.updating = None;
+                    match installer.and_then(|path| update::install(&path)) {
+                        // The installer needs the app out of its way. Closing also disconnects the drives and saves the settings.
+                        Ok(()) => self.link.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.log.push(format!("The update did not install: {e}")),
+                    }
+                }
                 Msg::Preview(generation, result) => {
                     if let Some(preview) = self.preview.as_mut().filter(|p| p.generation == generation) {
                         preview.shown = Some(result);

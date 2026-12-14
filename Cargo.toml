@@ -1,6 +1,6 @@
 [package]
 name = "s3-file-manager"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A fast, friendly desktop file manager for Amazon S3 and S3-compatible storage"
 license = "MIT"
@@ -22,11 +22,14 @@ dirs = "7.0.0"
 eframe = { version = "0.38.0", features = ["persistence"] }
 egui_extras = { version = "0.38.0", features = ["image"] }
 futures-util = "0.3"
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "tls12"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "client-legacy", "http1"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 keyring = "4.2.0"
 rfd = "0.18.0"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3"

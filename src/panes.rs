@@ -220,10 +220,26 @@ impl App {
                     let what = "Uploads, downloads, copies and moves running together, and the requests a large delete \
                                 sends at once. More is quicker for many small files; changes apply straight away.";
                     ui.add(egui::Label::new(RichText::new(what).small().weak()).wrap());
+                    ui.add_space(6.0);
+                    ui.label(section("UPDATES"));
+                    ui.checkbox(&mut self.settings.check_updates, "Look for a new version at startup")
+                        .on_hover_text("Asks GitHub for the latest release. Nothing about you or your buckets is sent.");
+                    ui.weak(format!("This is version {}.", env!("CARGO_PKG_VERSION")));
                 });
                 if parallel != self.settings.parallel {
                     self.settings.parallel = parallel;
                     self.slots.resize(parallel);
+                }
+                if let Some(done) = &self.updating {
+                    let size = self.update.as_ref().and_then(|u| u.installer.as_ref()).map_or(0, |i| i.1).max(1);
+                    ui.label(format!("Downloading the update… {}%", done.load(Relaxed) * 100 / size));
+                    ui.spinner();
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                } else if let Some(release) = &self.update {
+                    let label = format!("{}  Update to {}", icon::DOWNLOAD, release.version);
+                    if filled(ui, &label, PRIMARY).on_hover_text("A newer version is out: download and install it").clicked() {
+                        *act = Some(Act::Update);
+                    }
                 }
             });
         });

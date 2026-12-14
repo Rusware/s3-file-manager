@@ -42,6 +42,8 @@ with your day.
 - Filter a folder as you type (Ctrl+F). The filter clears when you move to another folder, unless you tick **Keep filter**.
 - It starts with no bucket open, so nothing loads until you pick it, and it remembers your window size, theme
   and settings between runs.
+- **Updates itself**: when a newer version is out, an **Update** button appears at the top. One click
+  downloads it, installs it and starts the app again.
 
 **🚀 Moves your files**
 - Drag files or whole folders onto the window to upload. Big files go up in parts, automatically.
@@ -101,6 +103,19 @@ Grab the installer for your system from the **[latest release](https://github.co
 > app). On **Windows**, SmartScreen may say so: choose *More info → Run anyway*. On **macOS**, if it says
 > the app "can't be opened", right-click the app and choose *Open*, or run
 > `xattr -dr com.apple.quarantine "/Applications/S3 File Manager.app"`.
+
+### Staying up to date
+
+From version 0.3.0 the app looks for a newer release each time it starts and shows an **Update** button when
+there is one. Press it and the app downloads the installer for your system from this project's
+[releases](https://github.com/Rusware/s3-file-manager/releases), starts it and closes, so its files can be replaced:
+
+- **Windows**: the update installs with just a progress bar and the app comes back by itself.
+- **macOS**: the new `.dmg` opens; drag the app to Applications as before.
+- **Linux**: an AppImage is replaced with the new one and started again; a `.deb` opens in your software installer.
+
+**Check for a new version** in the command palette (Ctrl+K) looks whenever you like. Would rather it didn't
+look by itself? Untick **Look for a new version at startup** under **Settings**.
 
 ## 🏁 Getting started
 
@@ -167,7 +182,11 @@ On a Mac, Ctrl is ⌘ and Alt is ⌥.
   `~/.config/s3pane/` on Linux. (`s3pane` was the app's working name, kept so nobody's accounts go missing.)
 - Set `S3FM_HOME` to keep the accounts and window state somewhere else instead, for a portable copy or
   a test setup.
-- The app talks only to the S3 endpoints you configure, and to AWS sign-in when you use SSO. No telemetry.
+- The app talks only to the S3 endpoints you configure, to AWS sign-in when you use SSO, and to GitHub to
+  see whether a newer version is out (and to fetch it, if you say so). That check sends nothing about you,
+  your accounts or your buckets, and you can turn it off under **Settings**. No telemetry.
+- Updates come only from this project's own releases, over HTTPS. The installers aren't code-signed yet
+  (see above), so that connection is what vouches for them.
 
 Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
 
@@ -207,9 +226,12 @@ S3PANE_TEST_ENDPOINT=http://127.0.0.1:9124 S3PANE_TEST_KEY=test S3PANE_TEST_SECR
   cargo test -- --ignored live_endpoint drive_serves
 ```
 
+`cargo test -- --ignored latest_release` tries the updater for real: it asks GitHub for the latest release
+and downloads its installer for your system (without running it).
+
 The code is small and plain: `src/s3.rs` talks to S3, `src/drive.rs` serves buckets as drives, `src/panes.rs` and `src/dialogs.rs` draw the
-window with [egui](https://github.com/emilk/egui), `src/preview.rs` does previews, and `src/theme.rs`
-holds the colours, fonts and icons. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+window with [egui](https://github.com/emilk/egui), `src/preview.rs` does previews, `src/update.rs` finds and
+installs new versions, and `src/theme.rs` holds the colours, fonts and icons. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 🙏 Credits
 

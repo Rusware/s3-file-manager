@@ -3,12 +3,13 @@
 use crate::panes::account_tree;
 use crate::s3::{self, Edit, Entry, R};
 use crate::theme::{self, PRIMARY, confirm_text, filled, flat, icon, kbd, modal, pal, section};
-use crate::{Account, Act, App, Auth, Dialog, Job, KEYRING, Msg, Tab, count, parent};
+use crate::{Account, Act, App, Auth, Dialog, Job, KEYRING, Msg, Tab, count, parent, update};
 use eframe::egui;
 use egui::{Align, Layout, RichText};
 use futures_util::{StreamExt, TryStreamExt};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 /// The Edit properties dialog: class, content type, caching and (for one file) metadata.
 pub struct EditForm {
@@ -322,6 +323,31 @@ impl App {
                 shown.is_none()
             }
             Dialog::Uploads { bucket, list, confirm_all } => self.uploads_dialog(ctx, bucket, list, confirm_all),
+            Dialog::Update(release) => {
+                let running = |t: &&crate::Task| matches!(*t.progress.state.lock().unwrap(), s3::State::Queued | s3::State::Running);
+                let busy = self.tasks.iter().filter(running).count();
+                let mut text = "The new version is downloaded from the project's releases on GitHub and installed. \
+                                S3 File Manager closes while that happens."
+                    .to_owned();
+                if busy > 0 {
+                    text += &format!(" {} still running will stop.", count(busy, "transfer"));
+                }
+                let answer = modal(ctx, &format!("Update to version {}?", release.version), "Update", false, |ui| {
+                    confirm_text(ui, &text);
+                    ui.add_space(6.0);
+                    ui.hyperlink_to("What's new in it", update::page());
+                });
+                match (answer, release.installer.clone()) {
+                    (Some(true), Some((url, size))) => {
+                        let done = Arc::new(AtomicU64::new(0));
+                        self.updating = Some(done.clone());
+                        self.op_any(async move { update::download(&url, size, &done).await }, Msg::Updated);
+                        false
+                    }
+                    (Some(_), _) => false,
+                    (None, _) => true,
+                }
+            }
             Dialog::Palette { query, chosen } => self.palette(ctx, query, chosen, act),
             Dialog::Accounts { idx, form, secret, error } => self.accounts_dialog(ctx, idx, form, secret, error, act),
         };
@@ -675,7 +701,11 @@ impl App {
             ("Show transfers".into(), "", Act::Show(Tab::Tasks)),
             ("Show log".into(), "", Act::Show(Tab::Log)),
             ("Manage accounts…".into(), "", Act::ManageAccounts),
+            ("Check for a new version".into(), "", Act::CheckUpdates),
         ];
+        if let Some(release) = &self.update {
+            list.push((format!("Update to version {}…", release.version), "", Act::Update));
+        }
         let bucket = &self.pane().bucket;
         if !bucket.is_empty() {
             list.push((format!("Bucket details: {bucket}"), "", Act::BucketDetails(bucket.clone())));
