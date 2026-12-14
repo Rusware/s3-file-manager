@@ -1,6 +1,6 @@
 [package]
 name = "s3-file-manager"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A fast, friendly desktop file manager for Amazon S3 and S3-compatible storage"
 license = "MIT"
