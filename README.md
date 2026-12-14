@@ -34,15 +34,21 @@ with your day.
 ## ✨ What it does
 
 **🗂️ Feels like a file manager, because it is one**
-- Folders, breadcrumbs, back and forward, and **tabs**, so you can keep several buckets open at once.
+- Folders, breadcrumbs, back and forward, and **tabs**, so you can keep several buckets open at once:
+  press **+** on the tab row, or middle-click a bucket or folder to open it in a tab of its own.
 - Tick boxes, Shift-click, Ctrl-click and the arrow keys to select. Cut, copy and paste between folders and buckets.
   Rename things with F2.
 - Type `s3://bucket/some/folder/` into the address bar (Ctrl+L) and you're there.
-- It remembers your tabs, window size and theme between runs.
+- Filter a folder as you type (Ctrl+F). The filter clears when you move to another folder, unless you tick **Keep filter**.
+- It starts with no bucket open, so nothing loads until you pick it, and it remembers your window size, theme
+  and settings between runs.
 
 **🚀 Moves your files**
 - Drag files or whole folders onto the window to upload. Big files go up in parts, automatically.
 - Download a selection, folders and all. It never overwrites a file you already have.
+- **Several at once**: uploads, downloads, copies and moves run side by side, and a big delete sends its
+  requests together. Choose how many under **Settings** (1 to 32, 4 to start with). A change applies
+  straight away, even to a batch that is already running.
 - A transfers panel with live speed, time left, cancel and **retry**.
 - A Windows notification when a long batch finishes and you've wandered off.
 
@@ -105,7 +111,10 @@ Grab the installer for your system from the **[latest release](https://github.co
      Then press **SSO sign in** and approve it in your browser.
    - **AWS profile**: uses a profile from `~/.aws/config`, or your usual AWS environment when left blank.
 3. For S3-compatible storage, also fill in the **Endpoint URL**, and tick **path-style** if it asks for it (MinIO does).
-4. **Save and connect**. Your buckets appear on the left. Off you go!
+4. **Save and connect**. Your buckets appear on the left: click one to open it. Off you go!
+
+Moving a lot of small files? Open **Settings** (top right) and raise **Run at once**. More at once is quicker
+until your connection or the storage service pushes back; if you see errors about slowing down, lower it.
 
 Moving over from S3 Browser? Use **Import…** in the accounts dialog with its accounts export. Settings
 and SSO accounts come straight across. Access keys in that file are encrypted by the app that wrote it,

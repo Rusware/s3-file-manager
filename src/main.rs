@@ -15,15 +15,15 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use theme::{Dates, bold, pal};
 use tokio::sync::Semaphore;
 
 /// Service name for secrets in the OS credential store. Still the app's first name: renaming it would orphan every stored key.
 const KEYRING: &str = "s3pane";
-/// Transfers running at once.
-const PARALLEL: usize = 4;
+/// The most transfers (and delete requests) that Settings lets run at once.
+const MAX_PARALLEL: usize = 32;
 /// A batch of transfers that takes longer than this (seconds) ends with a Windows notification.
 const NOTIFY_AFTER: f64 = 10.0;
 
@@ -340,13 +340,58 @@ struct Settings {
     /// Size, Modified and Storage class columns shown.
     columns: [bool; 3],
     dates: Dates,
-    /// Open tabs per account name, and which one was in front.
+    /// Open tabs per account name, and which one was in front, for switching back to an account.
+    /// Not kept between runs: the app starts with no bucket open.
+    #[serde(skip)]
     tabs: HashMap<String, (Vec<(String, String)>, usize)>,
+    /// How many transfers, and how many delete requests of a large delete, run at once.
+    parallel: usize,
+    /// Whether a tab's filter stays when its folder changes.
+    keep_filter: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { columns: [true; 3], dates: Dates::default(), tabs: HashMap::new() }
+        Settings { columns: [true; 3], dates: Dates::default(), tabs: HashMap::new(), parallel: 4, keep_filter: false }
+    }
+}
+
+/// Caps how many transfers run at once. The cap can change while transfers are queued or running.
+struct Slots {
+    free: Semaphore,
+    cap: AtomicUsize,
+    /// Slots still to take away: a lowered cap cannot stop a transfer under way, so its slot goes when it finishes.
+    owed: AtomicUsize,
+}
+
+impl Slots {
+    fn new(cap: usize) -> Self {
+        Slots { free: Semaphore::new(cap), cap: AtomicUsize::new(cap), owed: AtomicUsize::new(0) }
+    }
+
+    fn resize(&self, cap: usize) {
+        let old = self.cap.swap(cap, Relaxed);
+        if cap >= old {
+            // Slots still owed from an earlier lowering are let off first; only the rest are new.
+            let grow = cap - old;
+            let owed = self.owed.update(Relaxed, Relaxed, |owed| owed.saturating_sub(grow));
+            self.free.add_permits(grow - owed.min(grow));
+        } else {
+            let shrink = old - cap;
+            self.owed.fetch_add(shrink - self.free.forget_permits(shrink), Relaxed);
+        }
+    }
+
+    /// Runs `work` once a slot is free.
+    async fn run<T>(&self, work: impl Future<Output = T>) -> T {
+        let slot = self.free.acquire().await;
+        let out = work.await;
+        if let Ok(slot) = slot
+            && self.owed.try_update(Relaxed, Relaxed, |owed| owed.checked_sub(1)).is_ok()
+        {
+            slot.forget();
+        }
+        out
     }
 }
 
@@ -367,7 +412,7 @@ struct App {
     rt: tokio::runtime::Runtime,
     link: Link,
     rx: Receiver<Msg>,
-    transfers: Arc<Semaphore>,
+    slots: Arc<Slots>,
 
     accounts: Vec<Account>,
     current: usize,
@@ -496,12 +541,14 @@ fn unix_now() -> i64 {
 impl App {
     fn new(cc: &eframe::CreationContext, rt: tokio::runtime::Runtime) -> Self {
         let (tx, rx) = channel();
-        let settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, "settings")).unwrap_or_default();
+        let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, "settings")).unwrap_or_default();
+        // A saved 0 would leave every transfer waiting for ever.
+        settings.parallel = settings.parallel.clamp(1, MAX_PARALLEL);
         let mut app = App {
             rt,
             link: Link { tx, ctx: cc.egui_ctx.clone() },
             rx,
-            transfers: Arc::new(Semaphore::new(PARALLEL)),
+            slots: Arc::new(Slots::new(settings.parallel)),
             accounts: load_accounts(),
             current: 0,
             s3: None,
@@ -713,11 +760,15 @@ impl App {
     /// Opens a folder in the current tab, remembering where it was for Back.
     fn go(&mut self, bucket: String, prefix: String) {
         self.remember_bucket(&bucket);
+        let keep_filter = self.settings.keep_filter;
         let pane = self.pane_mut();
         if !pane.bucket.is_empty() && (pane.bucket != bucket || pane.prefix != prefix) {
             let here = (std::mem::take(&mut pane.bucket), std::mem::take(&mut pane.prefix));
             pane.back.push(here);
             pane.forward.clear();
+            if !keep_filter {
+                pane.filter.clear();
+            }
         }
         pane.bucket = bucket;
         pane.prefix = prefix;
@@ -726,10 +777,14 @@ impl App {
 
     /// Back (`forward == false`) or Forward in the current tab's history.
     fn step(&mut self, forward: bool) {
+        let keep_filter = self.settings.keep_filter;
         let pane = self.pane_mut();
         let (from, to) = if forward { (&mut pane.forward, &mut pane.back) } else { (&mut pane.back, &mut pane.forward) };
         let Some((bucket, prefix)) = from.pop() else { return };
         to.push((std::mem::replace(&mut pane.bucket, bucket), std::mem::replace(&mut pane.prefix, prefix)));
+        if !keep_filter {
+            pane.filter.clear();
+        }
         self.list(self.active);
     }
 
@@ -772,12 +827,12 @@ impl App {
             None => self.batch = Some((now, job.changes_listing())),
         }
         self.tasks.push(Task { job: job.clone(), label: label.clone(), progress: progress.clone(), rate: 0.0, sample: (0, now) });
-        let (link, transfers) = (self.link.clone(), self.transfers.clone());
+        let (link, slots) = (self.link.clone(), self.slots.clone());
         self.rt.spawn(async move {
-            let _permit = transfers.acquire_owned().await;
-            let result = if progress.cancel.load(Relaxed) {
-                Err("cancelled".to_owned())
-            } else {
+            let work = async {
+                if progress.cancel.load(Relaxed) {
+                    return Err("cancelled".to_owned());
+                }
                 *progress.state.lock().unwrap() = State::Running;
                 match &job {
                     Job::Up { bucket, key, path } => s3.upload(bucket, key, path, &progress).await,
@@ -793,6 +848,7 @@ impl App {
                     }
                 }
             };
+            let result = slots.run(work).await;
             *progress.state.lock().unwrap() = match result {
                 Ok(()) => State::Done,
                 Err(e) => {
@@ -1410,7 +1466,6 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.remember_tabs();
         eframe::set_value(storage, "settings", &self.settings);
     }
 }
@@ -1514,6 +1569,46 @@ mod tests {
         assert_eq!(parse_address("s3://bucket/a/file.txt"), some("bucket", "a/", Some("a/file.txt")));
         assert_eq!(parse_address("bucket/top"), some("bucket", "", Some("top")));
         assert_eq!(parse_address("s3://"), None);
+    }
+
+    #[test]
+    fn slots_follow_a_cap_changed_while_transfers_run() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let slots = Arc::new(Slots::new(3));
+            // Each job takes a slot, then waits at the gate until the test lets it finish.
+            let (gate, running) = (Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0)));
+            for _ in 0..8 {
+                let (slots, gate, running) = (slots.clone(), gate.clone(), running.clone());
+                tokio::spawn(async move {
+                    let job = async {
+                        running.fetch_add(1, Relaxed);
+                        gate.acquire().await.unwrap().forget();
+                        running.fetch_sub(1, Relaxed);
+                    };
+                    slots.run(job).await
+                });
+            }
+            let settled = async |finish: usize| {
+                gate.add_permits(finish);
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
+                running.load(Relaxed)
+            };
+            assert_eq!(settled(0).await, 3, "the cap holds");
+            slots.resize(1);
+            assert_eq!(settled(0).await, 3, "lowering it stops nothing under way");
+            assert_eq!(settled(3).await, 1, "but only one more starts as those finish");
+            slots.resize(4);
+            assert_eq!(settled(0).await, 4, "raising it starts the waiting ones at once");
+            slots.resize(2);
+            slots.resize(3);
+            assert_eq!(settled(4).await, 1, "the last job runs alone");
+            assert_eq!(settled(1).await, 0);
+            assert_eq!(slots.free.available_permits(), 3, "lowered by two then raised by one, all slots are back");
+            assert_eq!(slots.owed.load(Relaxed), 0);
+        });
     }
 
     #[test]

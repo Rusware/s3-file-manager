@@ -6,6 +6,7 @@ use crate::theme::{self, PRIMARY, confirm_text, filled, flat, icon, kbd, modal, 
 use crate::{Account, Act, App, Auth, Dialog, Job, KEYRING, Msg, Tab, count, parent};
 use eframe::egui;
 use egui::{Align, Layout, RichText};
+use futures_util::{StreamExt, TryStreamExt};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -332,6 +333,7 @@ impl App {
     /// Deletes `entries` of `bucket`; folders with everything in them.
     fn delete(&mut self, bucket: String, entries: Vec<Entry>) {
         let Some(s3) = self.s3.clone() else { return };
+        let parallel = self.settings.parallel;
         self.op(
             "Delete",
             async move {
@@ -344,7 +346,9 @@ impl App {
                     }
                 }
                 let count = keys.len();
-                s3.delete(&bucket, keys).await?;
+                // One request deletes up to 1000 objects; a large delete sends several of them at once.
+                let requests: Vec<_> = keys.chunks(1000).map(|batch| s3.delete(&bucket, batch.to_vec())).collect();
+                futures_util::stream::iter(requests).buffer_unordered(parallel).try_collect::<()>().await?;
                 Ok(format!("Deleted {} from {bucket}", crate::count(count, "object")))
             },
             Msg::Refresh,

@@ -32,6 +32,19 @@ fn command(ui: &mut egui::Ui, glyph: &str, label: &str, keys: &str, menu: bool) 
     response.clicked()
 }
 
+/// A − or + button. The sign is drawn: the font's own sit at lowercase height, which is low in a button.
+fn stepper(ui: &mut egui::Ui, plus: bool, tip: &str) -> bool {
+    let button = ui.add(Button::new("").min_size(egui::vec2(26.0, 0.0))).on_hover_text(tip);
+    let (painter, centre) = (ui.painter(), button.rect.center());
+    let (x, y) = (painter.round_to_pixel_center(centre.x), painter.round_to_pixel_center(centre.y));
+    let stroke = egui::Stroke::new(1.5, ui.style().interact(&button).fg_stroke.color);
+    painter.hline(x - 4.5..=x + 4.5, y, stroke);
+    if plus {
+        painter.vline(x, y - 4.5..=y + 4.5, stroke);
+    }
+    button.clicked()
+}
+
 /// The selection's commands. `menu` is the right-click menu: everything, in a column. Otherwise the
 /// toolbar: the common ones as buttons and the rest under More.
 fn selection_actions(ui: &mut egui::Ui, act: &mut Option<Act>, sel: &Sel, menu: bool) {
@@ -185,6 +198,33 @@ impl App {
                 if commands.on_hover_text("Search every command").clicked() {
                     *act = Some(Act::Palette);
                 }
+                let mut parallel = self.settings.parallel;
+                // Stays open while the number is changed, unlike a menu of commands.
+                let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                egui::containers::menu::MenuButton::new(format!("{}  Settings", icon::SETTINGS)).config(stay).ui(ui, |ui| {
+                    ui.set_max_width(300.0);
+                    // A menu draws its widgets bare until hovered; the number should look like the field it is.
+                    ui.visuals_mut().widgets = ui.ctx().global_style().visuals.widgets.clone();
+                    ui.label(section("TRANSFERS"));
+                    ui.horizontal(|ui| {
+                        ui.label("Run at once");
+                        if stepper(ui, false, "Fewer") {
+                            parallel = parallel.saturating_sub(1).max(1);
+                        }
+                        ui.add(egui::DragValue::new(&mut parallel).range(1..=crate::MAX_PARALLEL).speed(0.1))
+                            .on_hover_text("Drag, or click and type");
+                        if stepper(ui, true, "More") {
+                            parallel = (parallel + 1).min(crate::MAX_PARALLEL);
+                        }
+                    });
+                    let what = "Uploads, downloads, copies and moves running together, and the requests a large delete \
+                                sends at once. More is quicker for many small files; changes apply straight away.";
+                    ui.add(egui::Label::new(RichText::new(what).small().weak()).wrap());
+                });
+                if parallel != self.settings.parallel {
+                    self.settings.parallel = parallel;
+                    self.slots.resize(parallel);
+                }
             });
         });
     }
@@ -331,7 +371,7 @@ impl App {
         }
     }
 
-    /// The row of tabs above the folder, shown once there is more than one.
+    /// The row of tabs above the folder. Always there, even for one tab: its + is how tabs get found.
     fn tab_strip(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
         let p = pal(ui);
         let mut switch_to = None;
@@ -376,9 +416,7 @@ impl App {
     }
 
     pub fn object_pane(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
-        if self.panes.len() > 1 {
-            self.tab_strip(ui, act);
-        }
+        self.tab_strip(ui, act);
         if self.pane().bucket.is_empty() {
             let hint = theme::keys("Pick a bucket on the left, or press Ctrl+L and type s3://bucket/folder.");
             return empty_state(ui, icon::BUCKET, "No bucket open", &hint);
@@ -389,7 +427,8 @@ impl App {
         self.table(ui, act);
     }
 
-    /// Back, Forward, Up and Refresh, then where we are (or the address being typed), with the filter on the right.
+    /// Back, Forward, Up and Refresh, then where we are (or the address being typed), with the filter and
+    /// whether it outlives the folder on the right.
     fn path_row(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
         let mut goto = None;
         let pane = &mut self.panes[self.active];
@@ -468,6 +507,8 @@ impl App {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
                     filter.request_focus();
                 }
+                ui.checkbox(&mut self.settings.keep_filter, "Keep filter")
+                    .on_hover_text("Ticked, the filter stays as you change folder. Otherwise each folder starts unfiltered.");
             },
         );
         if let Some((bucket, folder, select)) = goto {
