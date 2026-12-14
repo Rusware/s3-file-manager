@@ -184,7 +184,7 @@ impl App {
             if sso && ui.button(sign_in).on_hover_text("Opens your browser to approve the sign-in").clicked() {
                 *act = Some(Act::SsoLogin);
             }
-            if self.s3.is_none() && !self.accounts.is_empty() {
+            if self.s3.is_none() && self.conn_gen > 0 && !self.accounts.is_empty() {
                 ui.spinner();
                 ui.weak("Connecting…");
             }
@@ -227,8 +227,8 @@ impl App {
                     ui.weak(format!("This is version {}.", env!("CARGO_PKG_VERSION")));
                 });
                 if parallel != self.settings.parallel {
+                    self.slots.resize(self.settings.parallel, parallel);
                     self.settings.parallel = parallel;
-                    self.slots.resize(parallel);
                 }
                 if let Some(done) = &self.updating {
                     let size = self.update.as_ref().and_then(|u| u.installer.as_ref()).map_or(0, |i| i.1).max(1);
@@ -433,6 +433,14 @@ impl App {
 
     pub fn object_pane(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
         self.tab_strip(ui, act);
+        // Nothing is connected at startup: the account used last is offered, not opened.
+        if let (0, Some(account)) = (self.conn_gen, self.accounts.get(self.current)) {
+            empty_state(ui, icon::ACCOUNT, "Not connected", "Connect, or choose another account at the top.");
+            if ui.vertical_centered(|ui| filled(ui, &format!("Connect to {}", account.name), PRIMARY)).inner.clicked() {
+                *act = Some(Act::Connect);
+            }
+            return;
+        }
         if self.pane().bucket.is_empty() {
             let hint = theme::keys("Pick a bucket on the left, or press Ctrl+L and type s3://bucket/folder.");
             return empty_state(ui, icon::BUCKET, "No bucket open", &hint);
@@ -941,7 +949,7 @@ impl App {
     }
 
     /// Transfers queued or running, bytes done and to do among them, and the combined speed.
-    fn transfer_totals(&self) -> (usize, u64, u64, f64) {
+    pub(crate) fn transfer_totals(&self) -> (usize, u64, u64, f64) {
         let mut totals = (0, 0, 0, 0.0);
         for task in &self.tasks {
             if matches!(*task.progress.state.lock().unwrap(), State::Queued | State::Running) {

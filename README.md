@@ -40,8 +40,8 @@ with your day.
   Rename things with F2.
 - Type `s3://bucket/some/folder/` into the address bar (Ctrl+L) and you're there.
 - Filter a folder as you type (Ctrl+F). The filter clears when you move to another folder, unless you tick **Keep filter**.
-- It starts with no bucket open, so nothing loads until you pick it, and it remembers your window size, theme
-  and settings between runs.
+- It starts without connecting to anything: the account you used last is offered, one click away, and
+  nothing loads until you say so. It remembers your window size, theme and settings between runs.
 - **Updates itself**: when a newer version is out, an **Update** button appears at the top. One click
   downloads it, installs it and starts the app again.
 
@@ -123,7 +123,9 @@ look by itself? Untick **Look for a new version at startup** under **Settings**.
 2. Click **New**, give the account a name, and choose how it signs in:
    - **Access keys**: an access key ID and secret key.
    - **SSO**: your start URL (like `https://your-org.awsapps.com/start`), region, account ID and role.
-     Then press **SSO sign in** and approve it in your browser.
+     Connecting opens your browser to approve the sign-in, and does so again by itself whenever the
+     sign-in has run out. The app shows the code that page should display, in large type, until you are
+     signed in. (**SSO sign in** starts it by hand.)
    - **AWS profile**: uses a profile from `~/.aws/config`, or your usual AWS environment when left blank.
 3. For S3-compatible storage, also fill in the **Endpoint URL**, and tick **path-style** if it asks for it (MinIO does).
 4. **Save and connect**. Your buckets appear on the left: click one to open it. Off you go!

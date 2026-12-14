@@ -324,8 +324,7 @@ impl App {
             }
             Dialog::Uploads { bucket, list, confirm_all } => self.uploads_dialog(ctx, bucket, list, confirm_all),
             Dialog::Update(release) => {
-                let running = |t: &&crate::Task| matches!(*t.progress.state.lock().unwrap(), s3::State::Queued | s3::State::Running);
-                let busy = self.tasks.iter().filter(running).count();
+                let busy = self.transfer_totals().0;
                 let mut text = "The new version is downloaded from the project's releases on GitHub and installed. \
                                 S3 File Manager closes while that happens."
                     .to_owned();
@@ -347,6 +346,24 @@ impl App {
                     (Some(_), _) => false,
                     (None, _) => true,
                 }
+            }
+            // Stays until the sign-in is through (or fails), which takes it away; Close only hides it.
+            Dialog::Sso { url, code } => {
+                let shown = modal(ctx, "Approve the sign-in in your browser", "", false, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label("The page that opened should show this code. Approve it only if it does.");
+                    ui.add_space(10.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(code.as_str()).family(theme::bold()).size(44.0).extra_letter_spacing(3.0))
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak("Waiting for your approval…");
+                        ui.hyperlink_to("Open the page again", url.as_str());
+                    });
+                });
+                shown.is_none()
             }
             Dialog::Palette { query, chosen } => self.palette(ctx, query, chosen, act),
             Dialog::Accounts { idx, form, secret, error } => self.accounts_dialog(ctx, idx, form, secret, error, act),

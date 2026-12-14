@@ -31,7 +31,7 @@ const NOTIFY_AFTER: f64 = 10.0;
 /// Results sent from background tasks to the UI thread.
 enum Msg {
     Connected(u64, Arc<S3>),
-    Buckets(u64, Vec<String>),
+    Buckets(u64, R<Vec<String>>),
     /// A page of a listing; `error` is set (and the listing over) when it failed.
     Page {
         generation: u64,
@@ -43,8 +43,8 @@ enum Msg {
     Props(R<Vec<(String, String)>>),
     /// The SSO approval page and the code it shows.
     OpenUrl(String, String),
-    /// A finished SSO sign-in: start URL and access token.
-    SsoToken(String, String),
+    /// How an SSO sign-in ended: with the start URL and its access token, or not.
+    SsoToken(R<(String, String)>),
     Log(String),
     /// Log the text, then reload the folders / the bucket list.
     Refresh(String),
@@ -224,6 +224,11 @@ enum Dialog {
     },
     /// Asks before downloading and installing this release.
     Update(update::Release),
+    /// The code to check against the SSO approval page, and that page, while a sign-in waits for approval.
+    Sso {
+        url: String,
+        code: String,
+    },
 }
 
 /// The tabs of the bottom panel.
@@ -351,39 +356,43 @@ struct Settings {
     /// Size, Modified and Storage class columns shown.
     columns: [bool; 3],
     dates: Dates,
-    /// Open tabs per account name, and which one was in front, for switching back to an account.
-    /// Not kept between runs: the app starts with no bucket open.
-    #[serde(skip)]
-    tabs: HashMap<String, (Vec<(String, String)>, usize)>,
     /// How many transfers, and how many delete requests of a large delete, run at once.
     parallel: usize,
     /// Whether a tab's filter stays when its folder changes.
     keep_filter: bool,
     /// Whether to ask GitHub at startup if a newer version is out.
     check_updates: bool,
+    /// The account last connected to: the one the next start offers.
+    account: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { columns: [true; 3], dates: Dates::default(), tabs: HashMap::new(), parallel: 4, keep_filter: false, check_updates: true }
+        Settings {
+            columns: [true; 3],
+            dates: Dates::default(),
+            parallel: 4,
+            keep_filter: false,
+            check_updates: true,
+            account: String::new(),
+        }
     }
 }
 
 /// Caps how many transfers run at once. The cap can change while transfers are queued or running.
 struct Slots {
     free: Semaphore,
-    cap: AtomicUsize,
     /// Slots still to take away: a lowered cap cannot stop a transfer under way, so its slot goes when it finishes.
     owed: AtomicUsize,
 }
 
 impl Slots {
     fn new(cap: usize) -> Self {
-        Slots { free: Semaphore::new(cap), cap: AtomicUsize::new(cap), owed: AtomicUsize::new(0) }
+        Slots { free: Semaphore::new(cap), owed: AtomicUsize::new(0) }
     }
 
-    fn resize(&self, cap: usize) {
-        let old = self.cap.swap(cap, Relaxed);
+    /// Changes the cap from `old` to `cap`.
+    fn resize(&self, old: usize, cap: usize) {
         if cap >= old {
             // Slots still owed from an earlier lowering are let off first; only the rest are new.
             let grow = cap - old;
@@ -433,6 +442,8 @@ struct App {
     conn_gen: u64,
     /// SSO access tokens by start URL, for this run of the app.
     sso_tokens: HashMap<String, String>,
+    /// Whether this connection has already signed in again by itself: once is enough, twice is a loop.
+    sso_asked: bool,
 
     buckets: Vec<String>,
     /// Filters the bucket list; Enter opens it as a bucket name.
@@ -441,6 +452,8 @@ struct App {
     active: usize,
     /// Source of listing generations, unique across tabs.
     next_gen: u64,
+    /// Open tabs per account name, and which one was in front, for switching back to an account in this run.
+    tabs: HashMap<String, (Vec<(String, String)>, usize)>,
     /// Tabs to reopen once connected.
     reopen: Option<(Vec<(String, String)>, usize)>,
     /// Bucket folders mapped as drives.
@@ -571,11 +584,13 @@ impl App {
             s3: None,
             conn_gen: 0,
             sso_tokens: HashMap::new(),
+            sso_asked: false,
             buckets: Vec::new(),
             bucket_filter: String::new(),
             panes: vec![Pane::new(String::new(), String::new())],
             active: 0,
             next_gen: 0,
+            tabs: HashMap::new(),
             reopen: None,
             drives: Vec::new(),
             update: None,
@@ -596,7 +611,8 @@ impl App {
             settings,
             now: unix_now(),
         };
-        app.connect();
+        // Nothing is connected until asked: the account used last is only the one on offer.
+        app.current = app.accounts.iter().position(|a| a.name == app.settings.account).unwrap_or(0);
         if app.settings.check_updates {
             app.check_updates(false);
         }
@@ -653,7 +669,7 @@ impl App {
         let Some(account) = self.accounts.get(self.current) else { return };
         let tabs: Vec<_> = self.panes.iter().filter(|p| !p.bucket.is_empty()).map(|p| (p.bucket.clone(), p.prefix.clone())).collect();
         if !tabs.is_empty() || self.s3.is_some() {
-            self.settings.tabs.insert(account.name.clone(), (tabs, self.active));
+            self.tabs.insert(account.name.clone(), (tabs, self.active));
         }
     }
 
@@ -697,8 +713,9 @@ impl App {
         self.versions = None;
         self.close_preview();
         let Some(acct) = self.accounts.get(self.current).cloned() else { return };
-        self.reopen = self.settings.tabs.get(&acct.name).cloned();
+        self.reopen = self.tabs.get(&acct.name).cloned();
         self.buckets = acct.buckets.clone();
+        self.settings.account = acct.name.clone();
         let mut secret = None;
         match acct.auth {
             Auth::Keys => match keyring::Entry::new(KEYRING, &acct.access_key).and_then(|e| e.get_password()) {
@@ -708,11 +725,8 @@ impl App {
             Auth::Sso => {
                 let stored = || keyring::Entry::new(KEYRING, &sso_key(&acct.sso_start_url)).and_then(|e| e.get_secret());
                 secret = self.sso_tokens.get(&acct.sso_start_url).cloned();
+                // Without a token, or with one that has run out, listing the buckets fails and that signs in again.
                 secret = secret.or_else(|| stored().ok().and_then(|bytes| String::from_utf8(bytes).ok()));
-                if secret.is_none() {
-                    self.log.push(format!("Account {:?} needs an SSO sign-in: press \"SSO sign in\"", acct.name));
-                    self.show(Tab::Log);
-                }
             }
             Auth::Profile => {}
         }
@@ -726,7 +740,30 @@ impl App {
     fn load_buckets(&mut self) {
         let Some(s3) = self.s3.clone() else { return };
         let generation = self.conn_gen;
-        self.op("Listing buckets", async move { s3.buckets().await }, move |b| Msg::Buckets(generation, b));
+        self.op_any(async move { s3.buckets().await }, move |b| Msg::Buckets(generation, b));
+    }
+
+    /// Opens the browser to sign the current account in to SSO; the token that comes back reconnects it.
+    fn sso_login(&mut self) {
+        let Some(acct) = self.accounts.get(self.current).cloned() else { return };
+        let link = self.link.clone();
+        self.log.push(format!("Signing {} in to SSO…", acct.name));
+        let sign_in = async move {
+            let show = |url, code| link.send(Msg::OpenUrl(url, code));
+            let token = s3::sso_login(&acct.sso_start_url, &acct.sso_region, show).await?;
+            Ok((acct.sso_start_url, token))
+        };
+        self.op_any(sign_in, Msg::SsoToken);
+    }
+
+    /// Signs in again, once, when `error` says the SSO sign-in has run out. Says whether it did.
+    fn sso_expired(&mut self, error: &str) -> bool {
+        let again = error.contains(s3::SSO_EXPIRED) && !self.sso_asked;
+        if again {
+            self.sso_asked = true;
+            self.sso_login();
+        }
+        again
     }
 
     /// A bucket opened by name is remembered for this account, for when it cannot list its buckets.
@@ -1016,31 +1053,21 @@ impl App {
         let s3 = self.s3.clone();
         let (bucket, prefix) = (self.pane().bucket.clone(), self.pane().prefix.clone());
         match (act, s3) {
-            (Act::Connect, _) => self.connect(),
+            (Act::Connect, _) => {
+                self.sso_asked = false;
+                self.connect();
+            }
             (Act::SwitchAccount(i), _) => {
                 self.remember_tabs();
                 self.current = i;
+                self.sso_asked = false;
                 self.connect();
             }
             (Act::ManageAccounts, _) => {
                 let form = self.accounts.get(self.current).cloned().unwrap_or(Account { auth: Auth::Keys, ..Default::default() });
                 self.dialog = Dialog::Accounts { idx: self.current, form, secret: String::new(), error: String::new() };
             }
-            (Act::SsoLogin, _) => {
-                let Some(acct) = self.accounts.get(self.current).cloned() else { return };
-                let link = self.link.clone();
-                self.log.push("Starting SSO sign-in…".into());
-                self.show(Tab::Log);
-                self.op(
-                    "SSO sign-in",
-                    async move {
-                        let show = |url, code| link.send(Msg::OpenUrl(url, code));
-                        let token = s3::sso_login(&acct.sso_start_url, &acct.sso_region, show).await?;
-                        Ok((acct.sso_start_url, token))
-                    },
-                    |(url, token)| Msg::SsoToken(url, token),
-                );
-            }
+            (Act::SsoLogin, _) => self.sso_login(),
             (Act::Open(bucket, prefix), _) => self.go(bucket, prefix),
             (Act::OpenInTab(bucket, prefix), _) => self.new_tab(bucket, prefix),
             (Act::Back, _) => self.step(false),
@@ -1245,15 +1272,24 @@ impl App {
                         }
                     }
                 }
-                Msg::Buckets(generation, mut buckets) if generation == self.conn_gen => {
+                Msg::Buckets(generation, Ok(mut buckets)) if generation == self.conn_gen => {
                     for saved in self.accounts.get(self.current).map(|a| a.buckets.clone()).unwrap_or_default() {
                         if !buckets.contains(&saved) {
                             buckets.push(saved);
                         }
                     }
                     self.buckets = buckets;
+                    self.sso_asked = false;
+                }
+                Msg::Buckets(generation, Err(e)) if generation == self.conn_gen => {
+                    if !self.sso_expired(&e) {
+                        self.log.push(format!("Listing buckets failed: {e}"));
+                    }
                 }
                 Msg::Page { generation, entries, done, error } => {
+                    if let Some(e) = &error {
+                        self.sso_expired(e);
+                    }
                     let Some(pane) = self.panes.iter_mut().find(|p| p.live.load(Relaxed) == generation) else { continue };
                     // The pane itself says what went wrong; the log just keeps the record.
                     self.log.extend(error.clone());
@@ -1277,9 +1313,21 @@ impl App {
                 Msg::Log(line) => self.log.push(line),
                 Msg::OpenUrl(url, code) => {
                     self.log.push(format!("Approve the sign-in in your browser. It should show the code {code}"));
-                    self.link.ctx.open_url(egui::OpenUrl::new_tab(url));
+                    self.link.ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+                    self.dialog = Dialog::Sso { url, code };
                 }
-                Msg::SsoToken(start_url, token) => {
+                Msg::SsoToken(result) => {
+                    // Signed in or not, there is no code left to check.
+                    if matches!(self.dialog, Dialog::Sso { .. }) {
+                        self.dialog = Dialog::None;
+                    }
+                    let (start_url, token) = match result {
+                        Ok(signed_in) => signed_in,
+                        Err(e) => {
+                            self.log.push(format!("SSO sign-in failed: {e}"));
+                            continue;
+                        }
+                    };
                     // Kept in memory as well, in case the token is too long for the credential store.
                     let saved = keyring::Entry::new(KEYRING, &sso_key(&start_url)).and_then(|e| e.set_secret(token.as_bytes()));
                     self.log.push(match saved {
@@ -1289,6 +1337,8 @@ impl App {
                     let current = self.accounts.get(self.current).is_some_and(|a| a.sso_start_url == start_url);
                     self.sso_tokens.insert(start_url, token);
                     if current {
+                        // Signing in again part-way through keeps the tabs that were open.
+                        self.remember_tabs();
                         self.connect();
                     }
                 }
@@ -1647,13 +1697,13 @@ mod tests {
                 running.load(Relaxed)
             };
             assert_eq!(settled(0).await, 3, "the cap holds");
-            slots.resize(1);
+            slots.resize(3, 1);
             assert_eq!(settled(0).await, 3, "lowering it stops nothing under way");
             assert_eq!(settled(3).await, 1, "but only one more starts as those finish");
-            slots.resize(4);
+            slots.resize(1, 4);
             assert_eq!(settled(0).await, 4, "raising it starts the waiting ones at once");
-            slots.resize(2);
-            slots.resize(3);
+            slots.resize(4, 2);
+            slots.resize(2, 3);
             assert_eq!(settled(4).await, 1, "the last job runs alone");
             assert_eq!(settled(1).await, 0);
             assert_eq!(slots.free.available_permits(), 3, "lowered by two then raised by one, all slots are back");

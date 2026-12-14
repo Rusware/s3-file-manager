@@ -175,6 +175,9 @@ fn chain(e: &dyn std::error::Error) -> String {
     text
 }
 
+/// How an error starts when an SSO account's sign-in token no longer works: the app then signs in again.
+pub const SSO_EXPIRED: &str = "SSO sign-in is missing or has expired";
+
 /// Credentials for an SSO account: trades the sign-in token for short-lived role keys,
 /// again whenever the SDK finds them expired.
 fn sso_provider(acct: &Account, token: String) -> impl ProvideCredentials + 'static {
@@ -185,9 +188,10 @@ fn sso_provider(acct: &Account, token: String) -> impl ProvideCredentials + 'sta
             let conf = aws_sdk_sso::Config::builder().behavior_version(BehaviorVersion::latest()).region(Region::new(region)).build();
             let request =
                 aws_sdk_sso::Client::from_conf(conf).get_role_credentials().account_id(account_id).role_name(role).access_token(token);
-            let out = request.send().await.map_err(|e| {
-                CredentialsError::provider_error(format!("SSO sign-in is missing or has expired, use \"SSO sign in\" ({})", es(e)))
-            })?;
+            let out = request
+                .send()
+                .await
+                .map_err(|e| CredentialsError::provider_error(format!("{SSO_EXPIRED}, use \"SSO sign in\" ({})", es(e))))?;
             let role = out.role_credentials().ok_or_else(|| CredentialsError::provider_error("SSO returned no credentials"))?;
             let expiry = UNIX_EPOCH + Duration::from_millis(role.expiration().max(0) as u64);
             Ok(Credentials::new(
@@ -236,7 +240,7 @@ pub async fn sso_login(start_url: &str, region: &str, show: impl FnOnce(String, 
     Err("the sign-in was not approved in time".into())
 }
 
-fn io(e: impl std::fmt::Display) -> String {
+pub(crate) fn io(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 

@@ -1,6 +1,6 @@
 //! Looks for a newer release of the app on GitHub, fetches its installer and starts it.
 
-use crate::s3::R;
+use crate::s3::{R, io as text};
 use http_body_util::{BodyExt, Empty};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,10 +21,6 @@ pub struct Release {
 /// The page that describes the latest release.
 pub fn page() -> String {
     format!("{REPO}/releases/latest")
-}
-
-fn text(e: impl std::fmt::Display) -> String {
-    e.to_string()
 }
 
 /// GETs `url`, following redirects. Only ever over https: the connector refuses anything else.
@@ -77,11 +73,16 @@ fn installer(assets: &serde_json::Value, suffix: &str) -> Option<(String, u64)> 
     })
 }
 
-/// The latest release, when it is newer than this build.
-pub async fn newer() -> R<Option<Release>> {
+/// What GitHub says about the latest release.
+async fn latest() -> R<serde_json::Value> {
     let api = format!("{}/releases/latest", REPO.replace("https://github.com/", "https://api.github.com/repos/"));
     let body = get(api).await?.into_body().collect().await.map_err(text)?.to_bytes();
-    let latest: serde_json::Value = serde_json::from_slice(&body).map_err(text)?;
+    serde_json::from_slice(&body).map_err(text)
+}
+
+/// The latest release, when it is newer than this build.
+pub async fn newer() -> R<Option<Release>> {
+    let latest = latest().await?;
     let version = latest["tag_name"].as_str().unwrap_or_default().trim_start_matches('v').to_owned();
     let found = is_newer(&version, env!("CARGO_PKG_VERSION"));
     Ok(found.then(|| Release { version, installer: installer(&latest["assets"], suffix()) }))
@@ -175,9 +176,7 @@ mod tests {
     fn latest_release_can_be_found_and_fetched() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            let api = format!("{}/releases/latest", REPO.replace("https://github.com/", "https://api.github.com/repos/"));
-            let body = get(api).await.unwrap().into_body().collect().await.unwrap().to_bytes();
-            let latest: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let latest = latest().await.unwrap();
             assert!(latest["tag_name"].as_str().unwrap().starts_with('v'));
             let (url, size) = installer(&latest["assets"], suffix()).expect("an installer for this system");
             let done = AtomicU64::new(0);
