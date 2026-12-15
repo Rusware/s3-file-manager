@@ -34,6 +34,9 @@ with your day.
 ## ✨ What it does
 
 **🗂️ Feels like a file manager, because it is one**
+- A **folder tree** on the left: press ▸ beside a bucket or folder to see the folders inside without leaving
+  where you are, and click a name to open it. The tree follows you as you browse, and remembers what you
+  had expanded, per account.
 - Folders, breadcrumbs, back and forward, and **tabs**, so you can keep several buckets open at once:
   press **+** on the tab row, or middle-click a bucket or folder to open it in a tab of its own.
 - Tick boxes, Shift-click, Ctrl-click and the arrow keys to select. Cut, copy and paste between folders and buckets.

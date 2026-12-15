@@ -6,6 +6,7 @@ mod panes;
 mod preview;
 mod s3;
 mod theme;
+mod tree;
 mod update;
 
 use eframe::egui;
@@ -59,6 +60,13 @@ enum Msg {
     Preview(u64, R<preview::Loaded>),
     /// A bucket folder now served and mounted: bucket, folder, the server, and where the system put it.
     Drive(R<(String, String, drive::Server, String)>),
+    /// A page of the folders inside a tree node; `append` for a "Show more" page.
+    Tree {
+        generation: u64,
+        key: (String, String),
+        result: R<(Vec<String>, Option<String>)>,
+        append: bool,
+    },
     /// What looking for a newer release found; `true` when the user asked, so the answer is always said.
     Update(R<Option<update::Release>>, bool),
     /// The downloaded installer of the update, ready to start.
@@ -364,6 +372,8 @@ struct Settings {
     check_updates: bool,
     /// The account last connected to: the one the next start offers.
     account: String,
+    /// The folders expanded in the sidebar tree, per account name.
+    expanded: HashMap<String, BTreeSet<(String, String)>>,
 }
 
 impl Default for Settings {
@@ -375,6 +385,7 @@ impl Default for Settings {
             keep_filter: false,
             check_updates: true,
             account: String::new(),
+            expanded: HashMap::new(),
         }
     }
 }
@@ -444,6 +455,10 @@ struct App {
     sso_tokens: HashMap<String, String>,
     /// Whether this connection has already signed in again by itself: once is enough, twice is a loop.
     sso_asked: bool,
+    /// The sidebar tree of buckets and folders.
+    tree: tree::Tree,
+    /// The folder the tree last expanded itself to, so it only does so when that changes.
+    revealed: (String, String),
 
     buckets: Vec<String>,
     /// Filters the bucket list; Enter opens it as a bucket name.
@@ -585,6 +600,8 @@ impl App {
             conn_gen: 0,
             sso_tokens: HashMap::new(),
             sso_asked: false,
+            tree: tree::Tree::default(),
+            revealed: Default::default(),
             buckets: Vec::new(),
             bucket_filter: String::new(),
             panes: vec![Pane::new(String::new(), String::new())],
@@ -714,6 +731,8 @@ impl App {
         self.close_preview();
         let Some(acct) = self.accounts.get(self.current).cloned() else { return };
         self.reopen = self.tabs.get(&acct.name).cloned();
+        self.tree = tree::Tree { open: self.settings.expanded.get(&acct.name).cloned().unwrap_or_default(), ..Default::default() };
+        self.revealed = Default::default();
         self.buckets = acct.buckets.clone();
         self.settings.account = acct.name.clone();
         let mut secret = None;
@@ -754,6 +773,63 @@ impl App {
             Ok((acct.sso_start_url, token))
         };
         self.op_any(sign_in, Msg::SsoToken);
+    }
+
+    /// Lists the folders inside a tree node: from the start, or from `after` for "Show more".
+    fn tree_load(&mut self, bucket: String, prefix: String, after: Option<String>) {
+        let Some(s3) = self.s3.clone() else { return };
+        let (key, append, generation) = ((bucket.clone(), prefix.clone()), after.is_some(), self.conn_gen);
+        let node = self.tree.nodes.entry(key.clone()).or_default();
+        if !append {
+            node.children = None;
+        }
+        // Gone while the next page loads, so it cannot be asked for twice.
+        node.more = None;
+        self.op_any(tree::page(s3, bucket, prefix, after), move |result| Msg::Tree { generation, key, result, append });
+    }
+
+    /// Forgets what the tree knows of `bucket` (every bucket for ""), and lists its expanded folders again.
+    fn tree_reload(&mut self, bucket: &str) {
+        let here = |b: &String| bucket.is_empty() || b == bucket;
+        self.tree.nodes.retain(|(b, _), _| !here(b));
+        let open: Vec<_> = self.tree.open.iter().filter(|(b, _)| here(b)).cloned().collect();
+        for (b, p) in open {
+            self.tree_load(b, p, None);
+        }
+    }
+
+    /// Expands or collapses a tree node, listing it the first time.
+    fn tree_toggle(&mut self, key: (String, String)) {
+        if !self.tree.open.remove(&key) {
+            self.tree.open.insert(key.clone());
+            if !self.tree.nodes.contains_key(&key) {
+                self.tree_load(key.0, key.1, None);
+            }
+        }
+        self.tree_remember();
+    }
+
+    /// Expands the tree down to the current tab's folder, when that has changed.
+    fn tree_reveal(&mut self) {
+        let here = (self.pane().bucket.clone(), self.pane().prefix.clone());
+        if here.0.is_empty() || self.s3.is_none() || here == self.revealed {
+            return;
+        }
+        let path = std::iter::once(String::new()).chain(tree::ancestors(&here.1)).map(|p| (here.0.clone(), p));
+        for key in path.collect::<Vec<_>>() {
+            if self.tree.open.insert(key.clone()) && !self.tree.nodes.contains_key(&key) {
+                self.tree_load(key.0, key.1, None);
+            }
+        }
+        self.revealed = here;
+        self.tree_remember();
+    }
+
+    /// Notes the expanded folders against the current account, for the next run.
+    fn tree_remember(&mut self) {
+        if let Some(account) = self.accounts.get(self.current) {
+            self.settings.expanded.insert(account.name.clone(), self.tree.open.clone());
+        }
     }
 
     /// Signs in again, once, when `error` says the SSO sign-in has run out. Says whether it did.
@@ -867,6 +943,7 @@ impl App {
 
     /// Relists every tab showing `bucket`, or every tab for "".
     fn refresh(&mut self, bucket: &str) {
+        self.tree_reload(bucket);
         for i in 0..self.panes.len() {
             if !self.panes[i].bucket.is_empty() && (bucket.is_empty() || self.panes[i].bucket == bucket) {
                 let keep = self.panes[i].selected.clone();
@@ -1074,7 +1151,12 @@ impl App {
             (Act::Forward, _) => self.step(true),
             (Act::Up, _) if !prefix.is_empty() => self.go(bucket, parent(&prefix)),
             (Act::Up, _) => {}
-            (Act::Refresh, _) => self.list(self.active),
+            (Act::Refresh, _) => {
+                self.list(self.active);
+                if self.tree.nodes.contains_key(&(bucket.clone(), prefix.clone())) {
+                    self.tree_load(bucket, prefix, None);
+                }
+            }
             (Act::Address, _) => self.pane_mut().address = Some(format!("s3://{bucket}/{prefix}")),
             (Act::NewTab, _) => self.new_tab(bucket, prefix),
             (Act::CloseTab(i), _) => self.close_tab(i),
@@ -1192,7 +1274,10 @@ impl App {
             }
             (Act::Show(tab), _) => self.show(tab),
             (Act::Palette, _) => self.dialog = Dialog::Palette { query: String::new(), chosen: 0 },
-            (Act::ReloadBuckets, _) => self.load_buckets(),
+            (Act::ReloadBuckets, _) => {
+                self.load_buckets();
+                self.tree_reload("");
+            }
             (Act::MapDrive(bucket, folder), Some(s3)) => {
                 if let Some(m) = self.drives.iter().find(|m| m.bucket == bucket && m.folder == folder) {
                     return drive::open(&m.place);
@@ -1264,6 +1349,9 @@ impl App {
                 Msg::Connected(generation, s3) if generation == self.conn_gen => {
                     self.s3 = Some(s3);
                     self.load_buckets();
+                    for (bucket, prefix) in self.tree.open.clone() {
+                        self.tree_load(bucket, prefix, None);
+                    }
                     if let Some((tabs, active)) = self.reopen.take().filter(|(tabs, _)| !tabs.is_empty()) {
                         self.panes = tabs.into_iter().map(|(b, p)| Pane::new(b, p)).collect();
                         self.active = active.min(self.panes.len() - 1);
@@ -1406,8 +1494,25 @@ impl App {
                         preview.shown = Some(result);
                     }
                 }
+                Msg::Tree { generation, key, result, append } if generation == self.conn_gen => {
+                    if let Err(e) = &result {
+                        self.sso_expired(e);
+                    }
+                    let node = self.tree.nodes.entry(key).or_default();
+                    match (result, &mut node.children) {
+                        (Ok((folders, next)), Some(Ok(children))) if append => {
+                            children.extend(folders);
+                            node.more = next;
+                        }
+                        (Ok((folders, next)), children) => {
+                            *children = Some(Ok(folders));
+                            node.more = next;
+                        }
+                        (Err(e), children) => *children = Some(Err(e)),
+                    }
+                }
                 // Results for an account the user has already left.
-                Msg::Connected(..) | Msg::Buckets(..) => {}
+                Msg::Connected(..) | Msg::Buckets(..) | Msg::Tree { .. } => {}
             }
         }
         self.track_transfers();
@@ -1509,6 +1614,7 @@ impl eframe::App for App {
         let drawer = egui::Panel::bottom(if self.drawer { "drawer" } else { "drawer-closed" }).frame(pane(p.surface, Margin::same(8)));
         let drawer = if self.drawer { drawer.resizable(true).default_size(240.0).min_size(120.0) } else { drawer.resizable(false) };
         drawer.show(ui, |ui| self.bottom_pane(ui));
+        self.tree_reveal();
         egui::Panel::left("buckets")
             .resizable(true)
             .default_size(240.0)

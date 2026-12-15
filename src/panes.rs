@@ -1,7 +1,7 @@
 //! The window's panes: top bar, bucket list, folder tabs with their file table, status bar and bottom panel.
 
 use crate::theme::{self, Dates, PRIMARY, ROW, chip, empty_state, filled, flat, icon, icon_button, kbd, pal, section, skeleton};
-use crate::{Account, Act, App, Dialog, Job, Tab, below, parse_address, s3};
+use crate::{Account, Act, App, Dialog, Job, Tab, below, parse_address, s3, tree};
 use eframe::egui;
 use egui::{Align, Button, Layout, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -43,6 +43,113 @@ fn stepper(ui: &mut egui::Ui, plus: bool, tip: &str) -> bool {
         painter.vline(x, y - 4.5..=y + 4.5, stroke);
     }
     button.clicked()
+}
+
+/// How far each level of the tree is indented.
+const INDENT: f32 = 14.0;
+
+/// One row of the sidebar tree: the arrow (`None` for a folder known to hold no folders), then the name.
+/// Call it under an id of its own (`push_id` with the row's key): rows come and go as folders open, and
+/// positional ids would hand a click, or the focus, to whichever row moved into the place.
+/// `here` marks the folder the current tab is in with an accent bar. Says whether the arrow was clicked.
+fn tree_row(ui: &mut egui::Ui, depth: usize, arrow: Option<bool>, label: String, selected: bool, here: bool) -> (bool, egui::Response) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(depth as f32 * INDENT);
+        let toggled = match arrow {
+            Some(open) => {
+                let (glyph, tip) =
+                    if open { (icon::CHEVRON_DOWN, "Hide the folders inside") } else { (icon::CHEVRON, "Show the folders inside") };
+                let arrow = Button::new(RichText::new(glyph).size(12.0)).frame_when_inactive(false).min_size(egui::vec2(20.0, 0.0));
+                let arrow = ui.add(arrow).on_hover_text(tip);
+                // Enter in the file list must not also work the arrow clicked last.
+                arrow.surrender_focus();
+                arrow.clicked()
+            }
+            None => {
+                ui.add_space(20.0);
+                false
+            }
+        };
+        // Justified, so the name starts at the left and the row reaches the right edge.
+        let row =
+            ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| ui.add(Button::selectable(selected, label).truncate())).inner;
+        if here {
+            // An accent bar marks where the tab is, so it is not told apart by tint alone.
+            let bar = egui::Rect::from_min_max(row.rect.left_top() + egui::vec2(0.0, 7.0), row.rect.left_bottom() + egui::vec2(3.0, -7.0));
+            ui.painter().rect_filled(bar, 2, pal(ui).accent);
+        }
+        (toggled, row)
+    })
+    .inner
+}
+
+/// The folders inside one expanded tree node, and theirs if expanded, `depth` levels in.
+#[allow(clippy::too_many_arguments)]
+fn folder_rows(
+    ui: &mut egui::Ui,
+    tree: &tree::Tree,
+    bucket: &str,
+    prefix: &str,
+    depth: usize,
+    here: (&str, &str),
+    asks: &mut Vec<tree::Ask>,
+    act: &mut Option<Act>,
+) {
+    let key = (bucket.to_owned(), prefix.to_owned());
+    let Some(node) = tree.nodes.get(&key) else { return };
+    let lead = |ui: &mut egui::Ui| ui.add_space(depth as f32 * INDENT + 20.0);
+    let children = match &node.children {
+        None => return drop(ui.horizontal(|ui| (lead(ui), ui.spinner()))),
+        Some(Err(e)) => {
+            let text = RichText::new(format!("{}  Could not list", icon::ERROR)).weak();
+            return drop(ui.horizontal(|ui| (lead(ui), ui.label(text).on_hover_text(e.as_str()))));
+        }
+        Some(Ok(children)) => children,
+    };
+    for child in children {
+        let child_key = (bucket.to_owned(), child.clone());
+        let open = tree.open.contains(&child_key);
+        let none_inside =
+            tree.nodes.get(&child_key).is_some_and(|n| n.more.is_none() && matches!(&n.children, Some(Ok(c)) if c.is_empty()));
+        let is_here = here == (bucket, child.as_str());
+        let label = format!("{}  {}", if open { icon::FOLDER_OPEN } else { icon::FOLDER }, tree::name(child));
+        let (toggled, row) =
+            ui.push_id(&child_key, |ui| tree_row(ui, depth, (!none_inside).then_some(open), label, is_here, is_here)).inner;
+        if toggled {
+            asks.push(tree::Ask::Toggle(child_key.clone()));
+        }
+        let row = row.on_hover_text(format!("{bucket}/{child}"));
+        if row.clicked() {
+            *act = Some(Act::Open(bucket.to_owned(), child.clone()));
+        }
+        if row.middle_clicked() {
+            *act = Some(Act::OpenInTab(bucket.to_owned(), child.clone()));
+        }
+        row.context_menu(|ui| {
+            let mut set = |a: Act| *act = Some(a);
+            if command(ui, icon::ADD, "Open in new tab", "Middle-click", true) {
+                set(Act::OpenInTab(bucket.to_owned(), child.clone()));
+            }
+            if command(ui, icon::SIZE, "Calculate size", "", true) {
+                set(Act::Size(bucket.to_owned(), child.clone()));
+            }
+            if command(ui, icon::HARD_DRIVE, "Map as drive", "", true) {
+                set(Act::MapDrive(bucket.to_owned(), child.clone()));
+            }
+        });
+        if open {
+            folder_rows(ui, tree, bucket, child, depth + 1, here, asks, act);
+        }
+    }
+    if node.more.is_some() {
+        ui.horizontal(|ui| {
+            lead(ui);
+            if ui.link(RichText::new("Show more…").small()).on_hover_text("Lists the next 1000 entries of this folder").clicked() {
+                asks.push(tree::Ask::More(key.clone()));
+            }
+        });
+    }
 }
 
 /// The selection's commands. `menu` is the right-click menu: everything, in a column. Otherwise the
@@ -315,7 +422,7 @@ impl App {
             self.bucket_filter.clear();
         }
         ui.add_space(2.0);
-        let mut forget = None;
+        let (mut forget, mut asks) = (None, Vec::new());
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if shown.is_empty() && self.s3.is_some() {
                 let text = if filter.is_empty() {
@@ -328,19 +435,18 @@ impl App {
             flat(ui);
             // A dense list: the rows are their own separation.
             ui.spacing_mut().item_spacing.y = 2.0;
-            let accent = pal(ui).accent;
-            let open_bucket = self.pane().bucket.clone();
+            let (open_bucket, open_prefix) = (self.pane().bucket.clone(), self.pane().prefix.clone());
             ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
                 for bucket in shown {
                     let open = *bucket == open_bucket;
-                    let row = ui.add(Button::selectable(open, format!("{}  {bucket}", icon::BUCKET)).truncate());
-                    if open {
-                        // An accent bar marks the open bucket, so it is not told apart by tint alone.
-                        let bar = egui::Rect::from_min_max(
-                            row.rect.left_top() + egui::vec2(0.0, 7.0),
-                            row.rect.left_bottom() + egui::vec2(3.0, -7.0),
-                        );
-                        ui.painter().rect_filled(bar, 2, accent);
+                    let key = (bucket.clone(), String::new());
+                    let expanded = self.tree.open.contains(&key);
+                    // The bar sits on the bucket when the tab is at its top, or when its folders are hidden.
+                    let here = open && (open_prefix.is_empty() || !expanded);
+                    let label = format!("{}  {bucket}", icon::BUCKET);
+                    let (toggled, row) = ui.push_id(&key, |ui| tree_row(ui, 0, Some(expanded), label, open, here)).inner;
+                    if toggled {
+                        asks.push(tree::Ask::Toggle(key));
                     }
                     if row.clicked() {
                         *act = Some(Act::Open(bucket.clone(), String::new()));
@@ -375,9 +481,21 @@ impl App {
                             set(Act::DeleteBucket(bucket.clone()));
                         }
                     });
+                    if expanded {
+                        folder_rows(ui, &self.tree, bucket, "", 1, (&open_bucket, &open_prefix), &mut asks, act);
+                    }
                 }
             });
         });
+        for ask in asks {
+            match ask {
+                tree::Ask::Toggle(key) => self.tree_toggle(key),
+                tree::Ask::More(key) => {
+                    let after = self.tree.nodes.get(&key).and_then(|n| n.more.clone());
+                    self.tree_load(key.0, key.1, after);
+                }
+            }
+        }
         if let Some(bucket) = forget {
             self.buckets.retain(|b| *b != bucket);
             if let Some(account) = self.accounts.get_mut(self.current) {
